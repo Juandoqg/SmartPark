@@ -50,6 +50,17 @@ class ReservationsReportItem(BaseModel):
     completed: int = 0
 
 
+class UserBehaviourReportItem(BaseModel):
+    user_id: str
+    user_name: str | None = None
+    sessions_count: int
+    total_spent: Decimal
+    avg_duration_minutes: float | None = None
+    reservations_count: int
+    cancelled_reservations: int
+    cancellation_rate: float  # percentage of the user's reservations that were cancelled
+
+
 class ParkingComparisonItem(BaseModel):
     parking_id: str
     parking_name: str | None = None

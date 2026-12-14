@@ -11,6 +11,7 @@ from app.schemas.report_schema import (
     ReservationsReportItem,
     RevenueReportItem,
     SessionsReportItem,
+    UserBehaviourReportItem,
 )
 from app.services.reportservice.report_errors import ReportError
 from app.services.reportservice.report_service import ReportService
@@ -90,5 +91,19 @@ async def parkings_comparison_report(
 ):
     try:
         return await service.parkings_comparison(start, end)
+    except ReportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/users", response_model=list[UserBehaviourReportItem])
+async def users_behaviour_report(
+    parking_id: str | None = None,
+    start: datetime | None = Query(default=None, description="Range start (inclusive), ISO 8601"),
+    end: datetime | None = Query(default=None, description="Range end (exclusive), ISO 8601"),
+    limit: int = Query(default=20, description="Number of users returned (1-100)"),
+    service: ReportService = Depends(get_report_service),
+):
+    try:
+        return await service.users_behaviour(start, end, parking_id=parking_id, limit=limit)
     except ReportError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

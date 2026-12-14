@@ -18,3 +18,6 @@ class ReportRepository(ABC):
     @abstractmethod
     async def parkings_comparison(self, start=None, end=None):
         """Per parking: revenue, sessions count and current occupancy rate."""
+    @abstractmethod
+    async def users_behaviour(self, start=None, end=None, parking_id=None, limit=20):
+        """Per user: sessions, spend, average duration and reservation cancellations, by spend desc."""

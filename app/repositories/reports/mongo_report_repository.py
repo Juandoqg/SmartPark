@@ -89,13 +89,22 @@ class MongoReportRepository(ReportRepository):
         cursor = await MongoDB.get_database()["parking_sessions"].aggregate(pipeline)
         return [self._serialize(item) async for item in cursor]
 
+    async def users_behaviour(self, start=None, end=None, parking_id=None, limit=20):
+        cursor = await MongoDB.get_database()["parking_sessions"].aggregate(
+            users_behaviour_pipeline(start, end, parking_id=parking_id, limit=limit))
+        return [self._serialize(item) async for item in cursor]
+
     @staticmethod
     def _serialize(item):
         # Peak-hours rows are grouped by time, not by parking, so they carry no parking_id.
         if "parking_id" in item:
             item["parking_id"] = str(item["parking_id"])
+        if "user_id" in item:
+            item["user_id"] = str(item["user_id"])
         if isinstance(item.get("revenue"), Decimal128):
             item["revenue"] = item["revenue"].to_decimal()
+        if isinstance(item.get("total_spent"), Decimal128):
+            item["total_spent"] = item["total_spent"].to_decimal()
         return item
 
     async def peak_hours(self, start=None, end=None, parking_id=None):
@@ -212,6 +221,52 @@ def reservations_summary_pipeline(start=None, end=None, parking_id=None):
             **{status: 1 for status in statuses},
         }},
         {"$sort": {"parking_name": 1, "parking_id": 1}},
+    ]
+
+
+def users_behaviour_pipeline(start=None, end=None, parking_id=None, limit=20):
+    """Per user: sessions (by entry_at) and reservations (by starts_at) merged in one pass, top spenders first."""
+    return [
+        *_filters(_period("entry_at", start, end), parking_id),
+        {"$project": {"_id": 0, "user_id": 1, "kind": {"$literal": "session"}, "status": 1,
+                      "total_amount": 1, "duration_minutes": 1}},
+        {"$unionWith": {"coll": "reservations", "pipeline": [
+            *_filters(_period("starts_at", start, end), parking_id),
+            {"$project": {"_id": 0, "user_id": 1, "kind": {"$literal": "reservation"}, "status": 1}},
+        ]}},
+        {"$group": {
+            "_id": "$user_id",
+            "sessions_count": {"$sum": {"$cond": [{"$eq": ["$kind", "session"]}, 1, 0]}},
+            "total_spent": {"$sum": {"$cond": [{"$eq": ["$kind", "session"]}, "$total_amount", 0]}},
+            "avg_duration_minutes": {"$avg": {"$cond": [
+                {"$and": [{"$eq": ["$kind", "session"]}, {"$eq": ["$status", "completed"]}]},
+                "$duration_minutes",
+                None,
+            ]}},
+            "reservations_count": {"$sum": {"$cond": [{"$eq": ["$kind", "reservation"]}, 1, 0]}},
+            "cancelled_reservations": {"$sum": {"$cond": [
+                {"$and": [{"$eq": ["$kind", "reservation"]}, {"$eq": ["$status", "cancelled"]}]}, 1, 0]}},
+        }},
+        {"$addFields": {"user_id": "$_id"}},
+        {"$lookup": {"from": "users", "localField": "_id", "foreignField": "_id", "as": "user"}},
+        {"$unwind": {"path": "$user", "preserveNullAndEmptyArrays": True}},
+        {"$project": {
+            "_id": 0,
+            "user_id": 1,
+            "user_name": "$user.full_name",
+            "sessions_count": 1,
+            "total_spent": 1,
+            "avg_duration_minutes": {"$round": ["$avg_duration_minutes", 2]},
+            "reservations_count": 1,
+            "cancelled_reservations": 1,
+            "cancellation_rate": {"$cond": [
+                {"$gt": ["$reservations_count", 0]},
+                {"$round": [{"$multiply": [{"$divide": ["$cancelled_reservations", "$reservations_count"]}, 100]}, 2]},
+                0,
+            ]},
+        }},
+        {"$sort": {"total_spent": -1, "user_id": 1}},
+        {"$limit": limit},
     ]
 
 

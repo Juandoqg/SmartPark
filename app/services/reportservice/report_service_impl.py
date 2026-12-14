@@ -96,3 +96,13 @@ class ReportServiceImpl(ReportService):
             "parkings_comparison", {"start": start, "end": end},
             lambda: repository.parkings_comparison(start, end),
         )
+
+    async def users_behaviour(self, start=None, end=None, parking_id=None, limit=20):
+        repository = self._repository()
+        start, end = _optional_range(start, end)
+        if not 1 <= limit <= 100:
+            raise ReportError("El límite debe estar entre 1 y 100", 422)
+        return await self._run(
+            "users_behaviour", {"start": start, "end": end, "parking_id": parking_id, "limit": limit},
+            lambda: repository.users_behaviour(start, end, parking_id=parking_id, limit=limit),
+        )

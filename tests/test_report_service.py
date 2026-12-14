@@ -312,3 +312,123 @@ async def test_peak_hours_repository_returns_rows_without_parking_id(monkeypatch
     result = await module.MongoReportRepository().peak_hours()
 
     assert result == rows
+
+
+@pytest.mark.asyncio
+async def test_users_behaviour_delegates_utc_range_parking_and_limit():
+    repository = AsyncMock()
+    repository.users_behaviour.return_value = [{"user_id": "u1", "sessions_count": 2}]
+    service = ReportServiceImpl(repository)
+
+    result = await service.users_behaviour(datetime(2026, 11, 1), DATE_TO, parking_id="abc", limit=5)
+
+    assert result == [{"user_id": "u1", "sessions_count": 2}]
+    repository.users_behaviour.assert_awaited_once_with(DATE_FROM, DATE_TO, parking_id="abc", limit=5)
+
+
+@pytest.mark.asyncio
+async def test_users_behaviour_rejects_range_that_does_not_advance():
+    repository = AsyncMock()
+    service = ReportServiceImpl(repository)
+
+    with pytest.raises(ReportError) as error:
+        await service.users_behaviour(DATE_TO, DATE_FROM)
+
+    assert error.value.status_code == 422
+    repository.users_behaviour.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [0, 101])
+async def test_users_behaviour_rejects_limit_out_of_range(limit):
+    repository = AsyncMock()
+    service = ReportServiceImpl(repository)
+
+    with pytest.raises(ReportError) as error:
+        await service.users_behaviour(limit=limit)
+
+    assert error.value.status_code == 422
+    repository.users_behaviour.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_users_behaviour_cache_hit_skips_repository():
+    repository = AsyncMock()
+    cache = AsyncMock()
+    cache.get_json.return_value = [{"user_id": "u1"}]
+    service = ReportServiceImpl(repository, cache=cache)
+
+    result = await service.users_behaviour(DATE_FROM, DATE_TO, parking_id="abc", limit=20)
+
+    assert result == [{"user_id": "u1"}]
+    repository.users_behaviour.assert_not_awaited()
+    cache.set_json.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_users_behaviour_cache_miss_stores_with_key_and_report_ttl():
+    repository = AsyncMock()
+    repository.users_behaviour.return_value = [{"user_id": "u1", "total_spent": "10.00"}]
+    cache = AsyncMock()
+    cache.get_json.return_value = None
+    service = ReportServiceImpl(repository, cache=cache)
+
+    await service.users_behaviour(DATE_FROM, DATE_TO, parking_id="abc", limit=20)
+
+    expected_key = (
+        'smartpark:report:users_behaviour:{"end":"2026-12-01T00:00:00+00:00","limit":20,'
+        '"parking_id":"abc","start":"2026-11-01T00:00:00+00:00"}'
+    )
+    cache.get_json.assert_awaited_once_with(expected_key)
+    cache.set_json.assert_awaited_once_with(
+        expected_key, [{"user_id": "u1", "total_spent": "10.00"}], ttl_seconds=settings.REDIS_REPORT_TTL_SECONDS
+    )
+
+
+def test_users_behaviour_pipeline_filters_unions_groups_and_sorts_by_spend():
+    from app.repositories.reports.mongo_report_repository import users_behaviour_pipeline
+
+    pipeline = users_behaviour_pipeline(DATE_FROM, DATE_TO, parking_id="6571f0c2a1b2c3d4e5f60718", limit=5)
+
+    assert pipeline[0]["$match"]["entry_at"] == {"$gte": DATE_FROM, "$lt": DATE_TO}
+    assert pipeline[0]["$match"]["parking_id"] is not None
+    union = next(stage["$unionWith"] for stage in pipeline if "$unionWith" in stage)
+    assert union["coll"] == "reservations"
+    assert union["pipeline"][0]["$match"]["starts_at"] == {"$gte": DATE_FROM, "$lt": DATE_TO}
+    group = next(stage["$group"] for stage in pipeline if "$group" in stage)
+    assert group["_id"] == "$user_id"
+    assert pipeline[-2] == {"$sort": {"total_spent": -1, "user_id": 1}}
+    assert pipeline[-1] == {"$limit": 5}
+
+
+@pytest.mark.asyncio
+async def test_users_behaviour_repository_serializes_ids_and_decimal_spend(monkeypatch):
+    from decimal import Decimal
+
+    from bson import ObjectId
+    from bson.decimal128 import Decimal128
+
+    from app.repositories.reports import mongo_report_repository as module
+
+    user_id = ObjectId()
+    rows = [{"user_id": user_id, "user_name": "Ana Pérez", "sessions_count": 2,
+             "total_spent": Decimal128("15000.50"), "avg_duration_minutes": 45.0, "reservations_count": 0,
+             "cancelled_reservations": 0, "cancellation_rate": 0}]
+
+    class Cursor:
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            for row in rows:
+                yield dict(row)
+
+    collection = AsyncMock()
+    collection.aggregate.return_value = Cursor()
+    monkeypatch.setattr(module.MongoDB, "get_database", lambda: {"parking_sessions": collection})
+
+    result = await module.MongoReportRepository().users_behaviour()
+
+    assert result[0]["user_id"] == str(user_id)
+    assert result[0]["total_spent"] == Decimal("15000.50")
+    assert result[0]["cancellation_rate"] == 0
