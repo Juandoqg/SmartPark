@@ -95,3 +95,15 @@ class MongoReportRepository(ReportRepository):
         if isinstance(item.get("revenue"), Decimal128):
             item["revenue"] = item["revenue"].to_decimal()
         return item
+
+    async def peak_hours(self, start=None, end=None, parking_id=None):
+        raise NotImplementedError("T5")
+
+    async def sessions_summary(self, start=None, end=None, parking_id=None):
+        raise NotImplementedError("T5")
+
+    async def reservations_summary(self, start=None, end=None, parking_id=None):
+        raise NotImplementedError("T5")
+
+    async def parkings_comparison(self, start=None, end=None):
+        raise NotImplementedError("T5")

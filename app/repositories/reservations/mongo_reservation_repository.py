@@ -56,3 +56,9 @@ class MongoReservationRepository(ReservationRepository):
             {"$set": {"status": "cancelled", "updated_at": datetime.now(timezone.utc)}})
         item = await self.collection().find_one({"_id": _id(reservation_id), "user_id": _id(user_id), "status": "cancelled"})
         return self.serialize(item)
+
+    async def confirm(self, reservation_id, user_id):
+        raise NotImplementedError("T3")
+
+    async def expire_overdue(self, starts_before):
+        raise NotImplementedError("T3")

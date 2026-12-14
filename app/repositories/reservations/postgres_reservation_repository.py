@@ -55,3 +55,9 @@ class PostgresReservationRepository(ReservationRepository):
             row = await conn.fetchrow("""UPDATE reservations SET status='cancelled', updated_at=NOW()
                 WHERE id=$1 AND user_id=$2 AND status='confirmed' RETURNING *""", as_uuid(reservation_id), as_uuid(user_id))
         return _row(row)
+
+    async def confirm(self, reservation_id, user_id):
+        raise NotImplementedError("T3")
+
+    async def expire_overdue(self, starts_before):
+        raise NotImplementedError("T3")

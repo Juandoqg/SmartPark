@@ -82,3 +82,6 @@ class PostgresParkingSessionRepository(ParkingSessionRepository):
                 await conn.execute("UPDATE parking_spaces SET status='available', updated_at=$2 "
                                    "WHERE id=$1 AND status='occupied'", current["space_id"], exit_at)
         return _row(current)
+
+    async def mark_paid(self, session_id):
+        raise NotImplementedError("T2")

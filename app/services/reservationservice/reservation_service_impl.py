@@ -73,3 +73,9 @@ class ReservationServiceImpl(ReservationService):
         if result is None:
             raise ReservationError("Reserva no encontrada o ya cancelada", 404)
         return result
+
+    async def confirm(self, reservation_id, user):
+        raise NotImplementedError("T3")
+
+    async def expire_overdue(self):
+        raise NotImplementedError("T3")

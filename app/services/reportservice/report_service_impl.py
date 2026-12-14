@@ -11,8 +11,9 @@ def _as_utc(value):
 
 
 class ReportServiceImpl(ReportService):
-    def __init__(self, report_repository):
+    def __init__(self, report_repository, cache=None):
         self.report_repository = report_repository
+        self.cache = cache  # RedisCache or None; report results cached per S8
 
     def _repository(self):
         # Reports are MongoDB aggregations; the PostgreSQL backend does not provide them.
@@ -36,3 +37,15 @@ class ReportServiceImpl(ReportService):
             return await repository.revenue_by_parking(date_from, date_to, parking_id=parking_id)
         except ValueError as exc:
             raise ReportError(str(exc), 422) from exc
+
+    async def peak_hours(self, start=None, end=None, parking_id=None):
+        raise NotImplementedError("T5")
+
+    async def sessions_summary(self, start=None, end=None, parking_id=None):
+        raise NotImplementedError("T5")
+
+    async def reservations_summary(self, start=None, end=None, parking_id=None):
+        raise NotImplementedError("T5")
+
+    async def parkings_comparison(self, start=None, end=None):
+        raise NotImplementedError("T5")

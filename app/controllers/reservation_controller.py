@@ -27,3 +27,11 @@ async def cancel_reservation(reservation_id: str, service: ReservationService = 
         return await service.cancel(reservation_id, user)
     except ReservationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/{reservation_id}/confirm", response_model=ReservationResponse)
+async def confirm_reservation(reservation_id: str, service: ReservationService = Depends(get_reservation_service), user=Depends(get_current_user)):
+    try:
+        return await service.confirm(reservation_id, user)
+    except ReservationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

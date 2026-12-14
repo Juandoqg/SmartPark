@@ -12,6 +12,8 @@ class MongoBackend:
         from app.repositories.reservations.mongo_reservation_repository import MongoReservationRepository
         from app.repositories.parking_sessions.mongo_parking_session_repository import MongoParkingSessionRepository
         from app.repositories.reports.mongo_report_repository import MongoReportRepository
+        from app.repositories.payments.mongo_payment_repository import MongoPaymentRepository
+        from app.repositories.alerts.mongo_alert_repository import MongoAlertRepository
 
         await MongoDB.connect()
         self.user_repository = MongoUserRepository()
@@ -22,6 +24,8 @@ class MongoBackend:
         self.reservation_repository = MongoReservationRepository()
         self.parking_session_repository = MongoParkingSessionRepository()
         self.report_repository = MongoReportRepository()
+        self.payment_repository = MongoPaymentRepository()
+        self.alert_repository = MongoAlertRepository()
 
     async def close(self):
         from app.database.mongodb import MongoDB
@@ -50,6 +54,8 @@ class PostgresBackend:
         self.parking_session_repository = PostgresParkingSessionRepository()
         # Reports are implemented as MongoDB aggregations only.
         self.report_repository = None
+        self.payment_repository = None
+        self.alert_repository = None
 
     async def close(self):
         from app.database.postgres import PostgresDB

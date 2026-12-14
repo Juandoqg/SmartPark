@@ -5,6 +5,10 @@ from app.config.settings import settings
 
 logger = logging.getLogger(__name__)
 
+# Sorted sets used by the alerts feature (member = entity id, score = epoch seconds).
+ALERT_RESERVATIONS_ZSET = "smartpark:alerts:reservations"
+ALERT_SESSIONS_ZSET = "smartpark:alerts:sessions"
+
 
 class RedisCache:
     """Best-effort Redis cache; MongoDB/PostgreSQL remain the source of truth."""
@@ -61,6 +65,34 @@ class RedisCache:
             )
         except Exception:
             logger.exception("Redis reservation lock release failed for space %s", space_id)
+
+    async def acquire_idempotency_key(self, key: str, ttl_seconds: int) -> bool:
+        """SET NX EX: True if the key was newly claimed. Fails open (True) on Redis errors; Mongo unique indexes still guard."""
+        try:
+            return bool(await self.client.set(f"smartpark:idempotency:{key}", "1", ex=ttl_seconds, nx=True))
+        except Exception:
+            logger.exception("Redis idempotency key failed for %s", key)
+            return True
+
+    async def track_deadline(self, zset: str, member: str, score: float):
+        try:
+            await self.client.zadd(zset, {member: score})
+        except Exception:
+            logger.exception("Redis ZADD failed for %s", zset)
+
+    async def untrack(self, zset: str, member: str):
+        try:
+            await self.client.zrem(zset, member)
+        except Exception:
+            logger.exception("Redis ZREM failed for %s", zset)
+
+    async def due_between(self, zset: str, min_score: float, max_score: float) -> list[str] | None:
+        """Members with min_score <= score <= max_score; None when Redis failed (caller falls back to Mongo)."""
+        try:
+            return list(await self.client.zrangebyscore(zset, min_score, max_score))
+        except Exception:
+            logger.exception("Redis ZRANGEBYSCORE failed for %s", zset)
+            return None
 
     async def close(self):
         await self.client.aclose()

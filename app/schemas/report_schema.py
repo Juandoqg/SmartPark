@@ -20,3 +20,40 @@ class RevenueReportItem(BaseModel):
     revenue: Decimal
     completed_sessions: int
     average_duration_minutes: float | None = None
+
+
+class PeakHourReportItem(BaseModel):
+    day_of_week: int  # ISO: 1 = Monday .. 7 = Sunday
+    hour: int  # 0-23 (UTC)
+    sessions_count: int
+
+
+class SessionsReportItem(BaseModel):
+    parking_id: str
+    parking_name: str | None = None
+    city: str | None = None
+    total_sessions: int
+    completed_sessions: int
+    avg_duration_minutes: float | None = None
+    min_duration_minutes: int | None = None
+    max_duration_minutes: int | None = None
+
+
+class ReservationsReportItem(BaseModel):
+    parking_id: str
+    parking_name: str | None = None
+    city: str | None = None
+    pending: int = 0
+    confirmed: int = 0
+    cancelled: int = 0
+    expired: int = 0
+    completed: int = 0
+
+
+class ParkingComparisonItem(BaseModel):
+    parking_id: str
+    parking_name: str | None = None
+    city: str | None = None
+    revenue: Decimal
+    sessions_count: int
+    occupancy_rate: float

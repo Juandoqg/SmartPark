@@ -4,7 +4,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.auth import require_manager
 from app.dependencies import get_report_service
-from app.schemas.report_schema import OccupancyReportItem, RevenueReportItem
+from app.schemas.report_schema import (
+    OccupancyReportItem,
+    ParkingComparisonItem,
+    PeakHourReportItem,
+    ReservationsReportItem,
+    RevenueReportItem,
+    SessionsReportItem,
+)
 from app.services.reportservice.report_errors import ReportError
 from app.services.reportservice.report_service import ReportService
 
@@ -32,5 +39,56 @@ async def revenue_report(
 ):
     try:
         return await service.revenue(date_from, date_to, parking_id=parking_id)
+    except ReportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/peak-hours", response_model=list[PeakHourReportItem])
+async def peak_hours_report(
+    parking_id: str | None = None,
+    start: datetime | None = Query(default=None, description="Range start (inclusive), ISO 8601"),
+    end: datetime | None = Query(default=None, description="Range end (exclusive), ISO 8601"),
+    service: ReportService = Depends(get_report_service),
+):
+    try:
+        return await service.peak_hours(start, end, parking_id=parking_id)
+    except ReportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/sessions", response_model=list[SessionsReportItem])
+async def sessions_report(
+    parking_id: str | None = None,
+    start: datetime | None = Query(default=None, description="Range start (inclusive), ISO 8601"),
+    end: datetime | None = Query(default=None, description="Range end (exclusive), ISO 8601"),
+    service: ReportService = Depends(get_report_service),
+):
+    try:
+        return await service.sessions_summary(start, end, parking_id=parking_id)
+    except ReportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/reservations", response_model=list[ReservationsReportItem])
+async def reservations_report(
+    parking_id: str | None = None,
+    start: datetime | None = Query(default=None, description="Range start (inclusive), ISO 8601"),
+    end: datetime | None = Query(default=None, description="Range end (exclusive), ISO 8601"),
+    service: ReportService = Depends(get_report_service),
+):
+    try:
+        return await service.reservations_summary(start, end, parking_id=parking_id)
+    except ReportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/parkings-comparison", response_model=list[ParkingComparisonItem])
+async def parkings_comparison_report(
+    start: datetime | None = Query(default=None, description="Range start (inclusive), ISO 8601"),
+    end: datetime | None = Query(default=None, description="Range end (exclusive), ISO 8601"),
+    service: ReportService = Depends(get_report_service),
+):
+    try:
+        return await service.parkings_comparison(start, end)
     except ReportError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

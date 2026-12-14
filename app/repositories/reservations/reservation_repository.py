@@ -16,3 +16,11 @@ class ReservationRepository(ABC):
 
     @abstractmethod
     async def cancel(self, reservation_id: str, user_id: str): ...
+
+    @abstractmethod
+    async def confirm(self, reservation_id: str, user_id: str):
+        """Set pending -> confirmed for the owner; return the updated reservation or None."""
+
+    @abstractmethod
+    async def expire_overdue(self, starts_before) -> list[str]:
+        """Set pending reservations with starts_at < starts_before to expired; return their ids."""

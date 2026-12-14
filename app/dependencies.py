@@ -18,6 +18,11 @@ from app.services.parkingsessionservice.parking_session_service_impl import Park
 from app.services.reportservice.report_service import ReportService
 from app.services.reportservice.report_service_impl import ReportServiceImpl
 
+from app.services.paymentservice.payment_service import PaymentService
+from app.services.paymentservice.payment_service_impl import PaymentServiceImpl
+from app.services.alertservice.alert_service import AlertService
+from app.services.alertservice.alert_service_impl import AlertServiceImpl
+
 
 def get_parking_service(request: Request) -> ParkingService:
     return ParkingServiceImpl(request.app.state.backend.parking_repository)
@@ -67,4 +72,15 @@ def get_parking_session_service(request: Request) -> ParkingSessionService:
 
 
 def get_report_service(request: Request) -> ReportService:
-    return ReportServiceImpl(request.app.state.backend.report_repository)
+    return ReportServiceImpl(request.app.state.backend.report_repository, cache=request.app.state.redis_cache)
+
+
+def get_payment_service(request: Request) -> PaymentService:
+    backend = request.app.state.backend
+    return PaymentServiceImpl(
+        backend.parking_session_repository, backend.payment_repository, cache=request.app.state.redis_cache
+    )
+
+
+def get_alert_service(request: Request) -> AlertService:
+    return AlertServiceImpl(request.app.state.backend.alert_repository, cache=request.app.state.redis_cache)

@@ -105,3 +105,6 @@ class MongoParkingSessionRepository(ParkingSessionRepository):
             {"$set": {"status": "available", "updated_at": exit_at}, "$unset": {"active_session_id": ""}},
         )
         return await self.find_by_id(str(session_id))
+
+    async def mark_paid(self, session_id):
+        raise NotImplementedError("T2")
