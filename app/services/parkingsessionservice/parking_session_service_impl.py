@@ -6,6 +6,7 @@ from math import ceil
 
 from pymongo.errors import DuplicateKeyError
 
+from app.database.redis_cache import ALERT_SESSIONS_ZSET
 from app.repositories.ports import RepositoryConflictError
 from app.services.parkingsessionservice.parking_session_errors import ParkingSessionError
 from app.services.parkingsessionservice.parking_session_service import ParkingSessionService
@@ -72,6 +73,7 @@ class ParkingSessionServiceImpl(ParkingSessionService):
                 raise ParkingSessionError(str(exc), 409) from exc
             if self.cache:
                 await self.cache.invalidate_parking_spaces(data.parking_id)
+                await self.cache.track_deadline(ALERT_SESSIONS_ZSET, result["id"], result["entry_at"].timestamp())
             return result
         finally:
             if self.cache:
@@ -112,6 +114,7 @@ class ParkingSessionServiceImpl(ParkingSessionService):
             raise ParkingSessionError("La sesión ya fue cerrada", 409)
         if self.cache:
             await self.cache.invalidate_parking_spaces(session["parking_id"])
+            await self.cache.untrack(ALERT_SESSIONS_ZSET, session_id)
         return completed
 
     async def list_sessions(self, user, parking_id=None, status=None):
