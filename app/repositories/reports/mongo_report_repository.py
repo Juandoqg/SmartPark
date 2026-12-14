@@ -97,13 +97,170 @@ class MongoReportRepository(ReportRepository):
         return item
 
     async def peak_hours(self, start=None, end=None, parking_id=None):
-        raise NotImplementedError("T5")
+        cursor = await MongoDB.get_database()["parking_sessions"].aggregate(
+            peak_hours_pipeline(start, end, parking_id=parking_id))
+        return [self._serialize(item) async for item in cursor]
 
     async def sessions_summary(self, start=None, end=None, parking_id=None):
-        raise NotImplementedError("T5")
+        cursor = await MongoDB.get_database()["parking_sessions"].aggregate(
+            sessions_summary_pipeline(start, end, parking_id=parking_id))
+        return [self._serialize(item) async for item in cursor]
 
     async def reservations_summary(self, start=None, end=None, parking_id=None):
-        raise NotImplementedError("T5")
+        cursor = await MongoDB.get_database()["reservations"].aggregate(
+            reservations_summary_pipeline(start, end, parking_id=parking_id))
+        return [self._serialize(item) async for item in cursor]
 
     async def parkings_comparison(self, start=None, end=None):
-        raise NotImplementedError("T5")
+        cursor = await MongoDB.get_database()["parkings"].aggregate(parkings_comparison_pipeline(start, end))
+        return [self._serialize(item) async for item in cursor]
+
+
+def _period(field, start, end):
+    """Match on [start, end) for the given field; open bounds are skipped."""
+    bounds = {}
+    if start is not None:
+        bounds["$gte"] = start
+    if end is not None:
+        bounds["$lt"] = end
+    return {field: bounds} if bounds else {}
+
+
+def _period_expr(field, start, end):
+    """Same as _period but usable inside $expr (for $lookup sub-pipelines)."""
+    conditions = []
+    if start is not None:
+        conditions.append({"$gte": [f"${field}", start]})
+    if end is not None:
+        conditions.append({"$lt": [f"${field}", end]})
+    return conditions
+
+
+def _filters(period, parking_id):
+    match = dict(period)
+    if parking_id:
+        match["parking_id"] = _id(parking_id)
+    return [{"$match": match}] if match else []
+
+
+def peak_hours_pipeline(start=None, end=None, parking_id=None):
+    """Session entries per ISO day of week (1=Mon..7=Sun) and UTC hour, most used first."""
+    return [
+        *_filters(_period("entry_at", start, end), parking_id),
+        {"$group": {
+            "_id": {"day_of_week": {"$isoDayOfWeek": "$entry_at"}, "hour": {"$hour": "$entry_at"}},
+            "sessions_count": {"$sum": 1},
+        }},
+        {"$project": {
+            "_id": 0,
+            "day_of_week": "$_id.day_of_week",
+            "hour": "$_id.hour",
+            "sessions_count": 1,
+        }},
+        {"$sort": {"sessions_count": -1, "day_of_week": 1, "hour": 1}},
+    ]
+
+
+def sessions_summary_pipeline(start=None, end=None, parking_id=None):
+    """Per parking: session totals and min/avg/max duration of the completed sessions."""
+    completed_duration = {"$cond": [{"$eq": ["$status", "completed"]}, "$duration_minutes", None]}
+    return [
+        *_filters(_period("entry_at", start, end), parking_id),
+        {"$group": {
+            "_id": "$parking_id",
+            "total_sessions": {"$sum": 1},
+            "completed_sessions": _count_when("completed"),
+            "avg_duration_minutes": {"$avg": completed_duration},
+            "min_duration_minutes": {"$min": completed_duration},
+            "max_duration_minutes": {"$max": completed_duration},
+        }},
+        {"$addFields": {"parking_id": "$_id"}},
+        *PARKING_LOOKUP,
+        {"$project": {
+            "_id": 0,
+            "parking_id": 1,
+            "parking_name": "$parking.name",
+            "city": "$parking.city",
+            "total_sessions": 1,
+            "completed_sessions": 1,
+            "avg_duration_minutes": {"$round": ["$avg_duration_minutes", 2]},
+            "min_duration_minutes": 1,
+            "max_duration_minutes": 1,
+        }},
+        {"$sort": {"parking_name": 1, "parking_id": 1}},
+    ]
+
+
+def reservations_summary_pipeline(start=None, end=None, parking_id=None):
+    """Per parking: reservation counts by status, filtered by reservation start."""
+    statuses = ("pending", "confirmed", "cancelled", "expired", "completed")
+    return [
+        *_filters(_period("starts_at", start, end), parking_id),
+        {"$group": {
+            "_id": "$parking_id",
+            **{status: _count_when(status) for status in statuses},
+        }},
+        {"$addFields": {"parking_id": "$_id"}},
+        *PARKING_LOOKUP,
+        {"$project": {
+            "_id": 0,
+            "parking_id": 1,
+            "parking_name": "$parking.name",
+            "city": "$parking.city",
+            **{status: 1 for status in statuses},
+        }},
+        {"$sort": {"parking_name": 1, "parking_id": 1}},
+    ]
+
+
+def parkings_comparison_pipeline(start=None, end=None):
+    """Every parking: revenue and session count in [start, end) plus its current occupancy rate."""
+    session_conditions = [{"$eq": ["$parking_id", "$$parking_id"]}, *_period_expr("entry_at", start, end)]
+    return [
+        {"$lookup": {
+            "from": "parking_sessions",
+            "let": {"parking_id": "$_id"},
+            "pipeline": [
+                {"$match": {"$expr": {"$and": session_conditions}}},
+                {"$group": {
+                    "_id": None,
+                    "revenue": {"$sum": {"$cond": [{"$eq": ["$status", "completed"]}, "$total_amount", 0]}},
+                    "sessions_count": {"$sum": 1},
+                }},
+            ],
+            "as": "sessions",
+        }},
+        {"$lookup": {
+            "from": "parking_spaces",
+            "let": {"parking_id": "$_id"},
+            "pipeline": [
+                {"$match": {"$expr": {"$eq": ["$parking_id", "$$parking_id"]}}},
+                {"$group": {
+                    "_id": None,
+                    "total_spaces": {"$sum": 1},
+                    "occupied": _count_when("occupied"),
+                    "out_of_service": _count_when("out_of_service"),
+                }},
+            ],
+            "as": "spaces",
+        }},
+        {"$addFields": {"stats": {"$arrayElemAt": ["$spaces", 0]}, "totals": {"$arrayElemAt": ["$sessions", 0]}}},
+        {"$project": {
+            "_id": 0,
+            "parking_id": "$_id",
+            "parking_name": "$name",
+            "city": 1,
+            "revenue": {"$ifNull": ["$totals.revenue", 0]},
+            "sessions_count": {"$ifNull": ["$totals.sessions_count", 0]},
+            # Share of the spaces in service that are occupied right now.
+            "occupancy_rate": {"$let": {
+                "vars": {"in_service": {"$subtract": ["$stats.total_spaces", "$stats.out_of_service"]}},
+                "in": {"$cond": [
+                    {"$gt": ["$$in_service", 0]},
+                    {"$round": [{"$multiply": [{"$divide": ["$stats.occupied", "$$in_service"]}, 100]}, 2]},
+                    0,
+                ]},
+            }},
+        }},
+        {"$sort": {"revenue": -1, "parking_id": 1}},
+    ]

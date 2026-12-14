@@ -3,11 +3,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.config.settings import settings
 from app.services.reportservice.report_errors import ReportError
 from app.services.reportservice.report_service_impl import ReportServiceImpl
 
 DATE_FROM = datetime(2026, 11, 1, tzinfo=timezone.utc)
 DATE_TO = datetime(2026, 12, 1, tzinfo=timezone.utc)
+FILTERED_REPORTS = ["peak_hours", "sessions_summary", "reservations_summary"]
+ALL_NEW_REPORTS = [*FILTERED_REPORTS, "parkings_comparison"]
 
 
 @pytest.mark.asyncio
@@ -84,3 +87,205 @@ async def test_reports_are_unavailable_without_a_report_repository():
 
     assert occupancy_error.value.status_code == 501
     assert revenue_error.value.status_code == 501
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", FILTERED_REPORTS)
+async def test_filtered_reports_delegate_utc_range_and_parking(method):
+    repository = AsyncMock()
+    getattr(repository, method).return_value = [{"parking_id": "abc"}]
+    service = ReportServiceImpl(repository)
+
+    result = await getattr(service, method)(datetime(2026, 11, 1), DATE_TO, parking_id="abc")
+
+    assert result == [{"parking_id": "abc"}]
+    getattr(repository, method).assert_awaited_once_with(DATE_FROM, DATE_TO, parking_id="abc")
+
+
+@pytest.mark.asyncio
+async def test_parkings_comparison_delegates_utc_range_to_repository():
+    repository = AsyncMock()
+    repository.parkings_comparison.return_value = [{"parking_id": "abc", "revenue": "0"}]
+    service = ReportServiceImpl(repository)
+
+    result = await service.parkings_comparison(datetime(2026, 11, 1), DATE_TO)
+
+    assert result == [{"parking_id": "abc", "revenue": "0"}]
+    repository.parkings_comparison.assert_awaited_once_with(DATE_FROM, DATE_TO)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ALL_NEW_REPORTS)
+async def test_new_reports_allow_open_ranges(method):
+    repository = AsyncMock()
+    getattr(repository, method).return_value = []
+    service = ReportServiceImpl(repository)
+
+    await getattr(service, method)()
+
+    args = getattr(repository, method).await_args.args
+    assert args == (None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ALL_NEW_REPORTS)
+async def test_new_reports_reject_range_that_does_not_advance(method):
+    repository = AsyncMock()
+    service = ReportServiceImpl(repository)
+
+    with pytest.raises(ReportError) as error:
+        await getattr(service, method)(DATE_TO, DATE_FROM)
+
+    assert error.value.status_code == 422
+    getattr(repository, method).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", FILTERED_REPORTS)
+async def test_new_filtered_reports_map_invalid_parking_id_to_domain_error(method):
+    repository = AsyncMock()
+    getattr(repository, method).side_effect = ValueError("Identificador inválido")
+    service = ReportServiceImpl(repository)
+
+    with pytest.raises(ReportError) as error:
+        await getattr(service, method)(parking_id="no-es-un-id")
+
+    assert error.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_cache_hit_returns_cached_value_without_querying_repository():
+    repository = AsyncMock()
+    cache = AsyncMock()
+    cache.get_json.return_value = [{"hour": 8, "sessions_count": 3}]
+    service = ReportServiceImpl(repository, cache=cache)
+
+    result = await service.peak_hours(DATE_FROM, DATE_TO, parking_id="abc")
+
+    assert result == [{"hour": 8, "sessions_count": 3}]
+    repository.peak_hours.assert_not_awaited()
+    cache.set_json.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cache_miss_computes_and_stores_with_key_and_report_ttl():
+    repository = AsyncMock()
+    repository.revenue_by_parking.return_value = [{"parking_id": "abc", "revenue": None}]
+    cache = AsyncMock()
+    cache.get_json.return_value = None
+    service = ReportServiceImpl(repository, cache=cache)
+
+    result = await service.revenue(DATE_FROM, DATE_TO, parking_id="abc")
+
+    expected_key = (
+        'smartpark:report:revenue:{"date_from":"2026-11-01T00:00:00+00:00",'
+        '"date_to":"2026-12-01T00:00:00+00:00","parking_id":"abc"}'
+    )
+    assert result == [{"parking_id": "abc", "revenue": None}]
+    cache.get_json.assert_awaited_once_with(expected_key)
+    cache.set_json.assert_awaited_once_with(
+        expected_key, [{"parking_id": "abc", "revenue": None}], ttl_seconds=settings.REDIS_REPORT_TTL_SECONDS
+    )
+
+
+@pytest.mark.asyncio
+async def test_cache_stores_json_safe_values_for_decimal_results():
+    from decimal import Decimal
+
+    repository = AsyncMock()
+    repository.parkings_comparison.return_value = [{"parking_id": "abc", "revenue": Decimal("15000.50")}]
+    cache = AsyncMock()
+    cache.get_json.return_value = None
+    service = ReportServiceImpl(repository, cache=cache)
+
+    result = await service.parkings_comparison(DATE_FROM, DATE_TO)
+
+    assert result == [{"parking_id": "abc", "revenue": "15000.50"}]
+    assert cache.set_json.await_args.args[1] == [{"parking_id": "abc", "revenue": "15000.50"}]
+
+
+@pytest.mark.asyncio
+async def test_cache_key_is_the_same_for_naive_and_utc_dates():
+    cache = AsyncMock()
+    cache.get_json.return_value = []
+    service = ReportServiceImpl(AsyncMock(), cache=cache)
+
+    await service.sessions_summary(datetime(2026, 11, 1), datetime(2026, 12, 1))
+    await service.sessions_summary(DATE_FROM, DATE_TO)
+
+    keys = [call.args[0] for call in cache.get_json.await_args_list]
+    assert keys[0] == keys[1]
+
+
+@pytest.mark.asyncio
+async def test_occupancy_is_cached_with_report_ttl():
+    repository = AsyncMock()
+    repository.occupancy_by_parking.return_value = [{"parking_id": "abc", "total_spaces": 10}]
+    cache = AsyncMock()
+    cache.get_json.return_value = None
+    service = ReportServiceImpl(repository, cache=cache)
+
+    await service.occupancy(parking_id="abc")
+
+    cache.set_json.assert_awaited_once_with(
+        'smartpark:report:occupancy:{"parking_id":"abc"}',
+        [{"parking_id": "abc", "total_spaces": 10}],
+        ttl_seconds=settings.REDIS_REPORT_TTL_SECONDS,
+    )
+
+
+@pytest.mark.asyncio
+async def test_report_computes_directly_without_cache():
+    repository = AsyncMock()
+    repository.peak_hours.return_value = [{"day_of_week": 1, "hour": 8, "sessions_count": 2}]
+    service = ReportServiceImpl(repository, cache=None)
+
+    result = await service.peak_hours()
+
+    assert result == [{"day_of_week": 1, "hour": 8, "sessions_count": 2}]
+
+
+def _stage_names(pipeline):
+    return {key for stage in pipeline for key in stage}
+
+
+def test_peak_hours_pipeline_groups_entries_by_iso_day_and_hour():
+    from app.repositories.reports.mongo_report_repository import peak_hours_pipeline
+
+    pipeline = peak_hours_pipeline(DATE_FROM, DATE_TO, parking_id=None)
+
+    assert "$isoDayOfWeek" in str(pipeline)
+    assert "$hour" in str(pipeline)
+    assert {"$group", "$sort"} <= _stage_names(pipeline)
+    assert pipeline[-1] == {"$sort": {"sessions_count": -1, "day_of_week": 1, "hour": 1}}
+
+
+def test_sessions_summary_pipeline_only_averages_completed_durations():
+    from app.repositories.reports.mongo_report_repository import sessions_summary_pipeline
+
+    pipeline = sessions_summary_pipeline(DATE_FROM, DATE_TO, parking_id=None)
+
+    assert {"$group", "$lookup"} <= _stage_names(pipeline)
+    assert "$duration_minutes" in str(pipeline)
+    assert "completed" in str(pipeline)
+
+
+def test_reservations_summary_pipeline_counts_every_status():
+    from app.repositories.reports.mongo_report_repository import reservations_summary_pipeline
+
+    pipeline = reservations_summary_pipeline(None, None, parking_id=None)
+
+    text = str(pipeline)
+    for status in ("pending", "confirmed", "cancelled", "expired", "completed"):
+        assert status in text
+    assert {"$group", "$lookup"} <= _stage_names(pipeline)
+
+
+def test_parkings_comparison_pipeline_starts_from_parkings_and_joins_sessions_and_spaces():
+    from app.repositories.reports.mongo_report_repository import parkings_comparison_pipeline
+
+    pipeline = parkings_comparison_pipeline(DATE_FROM, DATE_TO)
+
+    lookups = [stage["$lookup"]["from"] for stage in pipeline if "$lookup" in stage]
+    assert lookups == ["parking_sessions", "parking_spaces"]
+    assert "$project" in _stage_names(pipeline)
