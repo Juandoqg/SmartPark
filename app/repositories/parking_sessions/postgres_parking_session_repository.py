@@ -84,4 +84,8 @@ class PostgresParkingSessionRepository(ParkingSessionRepository):
         return _row(current)
 
     async def mark_paid(self, session_id):
-        raise NotImplementedError("T2")
+        async with PostgresDB.get_pool().acquire() as conn:
+            row = await conn.fetchrow("UPDATE parking_sessions SET payment_status='paid', updated_at=NOW() "
+                                      "WHERE id=$1 AND status='completed' AND payment_status<>'paid' RETURNING *",
+                                      as_uuid(session_id))
+        return _row(row)

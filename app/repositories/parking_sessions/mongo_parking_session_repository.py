@@ -1,6 +1,6 @@
 from bson import ObjectId
 from bson.decimal128 import Decimal128
-from datetime import timezone
+from datetime import datetime, timezone
 from pymongo.errors import DuplicateKeyError
 
 from app.database.mongodb import MongoDB
@@ -107,4 +107,11 @@ class MongoParkingSessionRepository(ParkingSessionRepository):
         return await self.find_by_id(str(session_id))
 
     async def mark_paid(self, session_id):
-        raise NotImplementedError("T2")
+        session_id = _id(session_id)
+        result = await self.collection().update_one(
+            {"_id": session_id, "status": "completed", "payment_status": {"$ne": "paid"}},
+            {"$set": {"payment_status": "paid", "updated_at": datetime.now(timezone.utc)}},
+        )
+        if result.modified_count != 1:
+            return None
+        return await self.find_by_id(str(session_id))
