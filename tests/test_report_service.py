@@ -289,3 +289,26 @@ def test_parkings_comparison_pipeline_starts_from_parkings_and_joins_sessions_an
     lookups = [stage["$lookup"]["from"] for stage in pipeline if "$lookup" in stage]
     assert lookups == ["parking_sessions", "parking_spaces"]
     assert "$project" in _stage_names(pipeline)
+
+
+@pytest.mark.asyncio
+async def test_peak_hours_repository_returns_rows_without_parking_id(monkeypatch):
+    from app.repositories.reports import mongo_report_repository as module
+
+    rows = [{"day_of_week": 1, "hour": 17, "sessions_count": 8}]
+
+    class Cursor:
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            for row in rows:
+                yield dict(row)
+
+    collection = AsyncMock()
+    collection.aggregate.return_value = Cursor()
+    monkeypatch.setattr(module.MongoDB, "get_database", lambda: {"parking_sessions": collection})
+
+    result = await module.MongoReportRepository().peak_hours()
+
+    assert result == rows

@@ -91,7 +91,9 @@ class MongoReportRepository(ReportRepository):
 
     @staticmethod
     def _serialize(item):
-        item["parking_id"] = str(item["parking_id"])
+        # Peak-hours rows are grouped by time, not by parking, so they carry no parking_id.
+        if "parking_id" in item:
+            item["parking_id"] = str(item["parking_id"])
         if isinstance(item.get("revenue"), Decimal128):
             item["revenue"] = item["revenue"].to_decimal()
         return item
