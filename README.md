@@ -194,7 +194,7 @@ El backend exige teléfono y almacena la contraseña como hash Argon2; nunca la 
 - `GET /api/v1/auth/me`: retorna el usuario autenticado y su rol.
 - Los roles disponibles son `user`, `manager` y `admin`. Un administrador puede asignar `manager` mediante `PATCH /api/v1/users/{user_id}` con `{"role":"manager"}`.
 - El helper `require_manager` autoriza `manager` y `admin`; protege los reportes, las alertas y los eventos.
-- El registro y login son públicos. Las consultas operativas requieren token; la gestión de usuarios, vehículos, sedes y espacios requiere rol `admin`.
+- El registro y login son públicos. Las consultas operativas requieren token; la gestión de usuarios, sedes y espacios requiere rol `admin`. Cada usuario gestiona sus propios vehículos (crear, listar con `GET /api/v1/vehicles/user/{su_id}`, consultar, actualizar y eliminar); intentar operar sobre vehículos de otro usuario o transferirlos devuelve 403. `admin` gestiona todos y es el único que puede listar todos con `GET /api/v1/vehicles`.
 
 Configura `JWT_SECRET_KEY` con un valor aleatorio de al menos 32 caracteres y define `ADMIN_EMAIL` en `.env`. Puedes generar la clave con `python -c "import secrets; print(secrets.token_hex(32))"`. Los tokens usan algoritmo HS256 y vencen según `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`.
 
@@ -491,7 +491,7 @@ Con la API en ejecución, abre `http://localhost:8000/app`. Con Docker Compose, 
 
 Cubre el inicio de sesión, sedes y disponibilidad, vehículos, reservas (crear, confirmar, cancelar), sesiones (entrada, salida y pago) y, para `manager` y `admin`, reportes, alertas y eventos.
 
-**Limitación conocida:** `POST /api/v1/vehicles` y `GET /api/v1/vehicles/user/{user_id}` requieren rol `admin`. Un usuario normal no puede registrar ni listar sus vehículos desde la interfaz; un administrador debe registrarlos.
+Cada usuario registra y lista sus propios vehículos desde la sección "Mis vehículos" y luego los usa para reservar o registrar entradas.
 
 ## ⚡ Pruebas de performance
 
