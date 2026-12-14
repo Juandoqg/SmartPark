@@ -14,6 +14,7 @@ from app.controllers.parking_session_controller import router as parking_session
 from app.controllers.report_controller import router as report_router
 from app.controllers.payment_controller import router as payment_router
 from app.controllers.alert_controller import router as alert_router
+from app.controllers.event_controller import router as event_router
 
 
 @asynccontextmanager
@@ -53,6 +54,7 @@ app.include_router(parking_session_router, prefix=settings.API_V1_PREFIX)
 app.include_router(report_router, prefix=settings.API_V1_PREFIX)
 app.include_router(payment_router, prefix=settings.API_V1_PREFIX)
 app.include_router(alert_router, prefix=settings.API_V1_PREFIX)
+app.include_router(event_router, prefix=settings.API_V1_PREFIX)
 
 
 @app.get("/health", tags=["Health"])

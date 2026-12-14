@@ -6,17 +6,20 @@ from math import ceil
 from app.config.settings import settings
 from app.database.redis_cache import ALERT_RESERVATIONS_ZSET
 from app.repositories.ports import RepositoryConflictError
+from app.services.eventservice.event_recorder import record_event
 from app.services.reservationservice.reservation_service import ReservationService
 from app.services.reservationservice.reservation_errors import ReservationError
 
 
 class ReservationServiceImpl(ReservationService):
-    def __init__(self, space_repository, vehicle_repository, tariff_repository, reservation_repository, cache=None):
+    def __init__(self, space_repository, vehicle_repository, tariff_repository, reservation_repository, cache=None,
+                 event_repository=None):
         self.space_repository = space_repository
         self.vehicle_repository = vehicle_repository
         self.tariff_repository = tariff_repository
         self.reservation_repository = reservation_repository
         self.cache = cache
+        self.event_repository = event_repository  # None -> no events recorded
 
     async def create(self, data, user):
         await self.expire_overdue()
@@ -62,6 +65,9 @@ class ReservationServiceImpl(ReservationService):
                 if self.cache:
                     deadline = data.starts_at + timedelta(minutes=settings.RESERVATION_CONFIRM_GRACE_MINUTES)
                     await self.cache.track_deadline(ALERT_RESERVATIONS_ZSET, reservation["id"], deadline.timestamp())
+                await record_event(self.event_repository, "reservation.created", space["parking_id"], reservation["id"],
+                                   user["id"], {"space_id": data.space_id, "starts_at": data.starts_at,
+                                                "ends_at": data.ends_at})
                 return reservation
             except RepositoryConflictError as exc:
                 raise ReservationError(str(exc), 409) from exc
@@ -82,6 +88,8 @@ class ReservationServiceImpl(ReservationService):
             raise ReservationError("Reserva no encontrada o ya cancelada", 404)
         if self.cache:
             await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation_id)
+        await record_event(self.event_repository, "reservation.cancelled", result.get("parking_id"), reservation_id,
+                           user["id"])
         return result
 
     async def confirm(self, reservation_id, user):
@@ -95,6 +103,8 @@ class ReservationServiceImpl(ReservationService):
             raise ReservationError("Reserva no encontrada, no pendiente o no pertenece al usuario", 404)
         if self.cache:
             await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation_id)
+        await record_event(self.event_repository, "reservation.confirmed", result.get("parking_id"), reservation_id,
+                           user["id"])
         return result
 
     async def expire_overdue(self):
@@ -103,3 +113,7 @@ class ReservationServiceImpl(ReservationService):
         if self.cache:
             for reservation_id in expired_ids:
                 await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation_id)
+        # The repository returns only ids, so parking_id is unknown here and stays None.
+        for reservation_id in expired_ids:
+            await record_event(self.event_repository, "reservation.expired", None, reservation_id, None,
+                               {"starts_before": starts_before})

@@ -8,17 +8,20 @@ from pymongo.errors import DuplicateKeyError
 
 from app.database.redis_cache import ALERT_SESSIONS_ZSET
 from app.repositories.ports import RepositoryConflictError
+from app.services.eventservice.event_recorder import record_event
 from app.services.parkingsessionservice.parking_session_errors import ParkingSessionError
 from app.services.parkingsessionservice.parking_session_service import ParkingSessionService
 
 
 class ParkingSessionServiceImpl(ParkingSessionService):
-    def __init__(self, space_repository, vehicle_repository, tariff_repository, session_repository, cache=None):
+    def __init__(self, space_repository, vehicle_repository, tariff_repository, session_repository, cache=None,
+                 event_repository=None):
         self.space_repository = space_repository
         self.vehicle_repository = vehicle_repository
         self.tariff_repository = tariff_repository
         self.session_repository = session_repository
         self.cache = cache
+        self.event_repository = event_repository  # None -> no events recorded
 
     async def entry(self, data, user):
         values = data.model_dump()
@@ -74,6 +77,8 @@ class ParkingSessionServiceImpl(ParkingSessionService):
             if self.cache:
                 await self.cache.invalidate_parking_spaces(data.parking_id)
                 await self.cache.track_deadline(ALERT_SESSIONS_ZSET, result["id"], result["entry_at"].timestamp())
+            await record_event(self.event_repository, "session.entry", data.parking_id, result["id"], user["id"],
+                               {"space_id": data.space_id, "vehicle_id": data.vehicle_id})
             return result
         finally:
             if self.cache:
@@ -115,6 +120,8 @@ class ParkingSessionServiceImpl(ParkingSessionService):
         if self.cache:
             await self.cache.invalidate_parking_spaces(session["parking_id"])
             await self.cache.untrack(ALERT_SESSIONS_ZSET, session_id)
+        await record_event(self.event_repository, "session.exit", session["parking_id"], session_id, user["id"],
+                           {"duration_minutes": duration_minutes, "total_amount": str(total)})
         return completed
 
     async def list_sessions(self, user, parking_id=None, status=None):

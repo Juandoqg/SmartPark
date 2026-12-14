@@ -22,6 +22,8 @@ from app.services.paymentservice.payment_service import PaymentService
 from app.services.paymentservice.payment_service_impl import PaymentServiceImpl
 from app.services.alertservice.alert_service import AlertService
 from app.services.alertservice.alert_service_impl import AlertServiceImpl
+from app.services.eventservice.event_service import EventService
+from app.services.eventservice.event_service_impl import EventServiceImpl
 
 
 def get_parking_service(request: Request) -> ParkingService:
@@ -57,6 +59,7 @@ def get_reservation_service(request: Request) -> ReservationService:
         backend.tariff_repository,
         backend.reservation_repository,
         cache=request.app.state.redis_cache,
+        event_repository=backend.event_repository,
     )
 
 
@@ -68,6 +71,7 @@ def get_parking_session_service(request: Request) -> ParkingSessionService:
         backend.tariff_repository,
         backend.parking_session_repository,
         cache=request.app.state.redis_cache,
+        event_repository=backend.event_repository,
     )
 
 
@@ -78,9 +82,14 @@ def get_report_service(request: Request) -> ReportService:
 def get_payment_service(request: Request) -> PaymentService:
     backend = request.app.state.backend
     return PaymentServiceImpl(
-        backend.parking_session_repository, backend.payment_repository, cache=request.app.state.redis_cache
+        backend.parking_session_repository, backend.payment_repository, cache=request.app.state.redis_cache,
+        event_repository=backend.event_repository,
     )
 
 
 def get_alert_service(request: Request) -> AlertService:
     return AlertServiceImpl(request.app.state.backend.alert_repository, cache=request.app.state.redis_cache)
+
+
+def get_event_service(request: Request) -> EventService:
+    return EventServiceImpl(request.app.state.backend.event_repository)

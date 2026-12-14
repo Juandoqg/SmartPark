@@ -2,15 +2,17 @@ from datetime import datetime, timezone
 
 from app.config.settings import settings
 from app.repositories.ports import RepositoryConflictError
+from app.services.eventservice.event_recorder import record_event
 from app.services.paymentservice.payment_errors import PaymentError
 from app.services.paymentservice.payment_service import PaymentService
 
 
 class PaymentServiceImpl(PaymentService):
-    def __init__(self, session_repository, payment_repository, cache=None):
+    def __init__(self, session_repository, payment_repository, cache=None, event_repository=None):
         self.session_repository = session_repository
         self.payment_repository = payment_repository  # None under the PostgreSQL backend -> PaymentError 501
         self.cache = cache
+        self.event_repository = event_repository  # None -> no events recorded
 
     async def _find_visible_session(self, session_id, user):
         try:
@@ -47,6 +49,9 @@ class PaymentServiceImpl(PaymentService):
         except RepositoryConflictError as exc:
             raise PaymentError(str(exc), 409) from exc
         await self.session_repository.mark_paid(session["id"])
+        await record_event(self.event_repository, "payment.registered", session["parking_id"], payment["id"],
+                           user["id"], {"session_id": session["id"], "amount": str(payment["amount"]),
+                                        "method": data.method})
         return payment
 
     async def list_for_session(self, session_id, user):
