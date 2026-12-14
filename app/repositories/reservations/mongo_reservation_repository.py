@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from bson import ObjectId
 from bson.decimal128 import Decimal128
+from pymongo import ReturnDocument
 from app.database.mongodb import MongoDB
 from app.repositories.reservations.reservation_repository import ReservationRepository
 
@@ -35,7 +36,7 @@ class MongoReservationRepository(ReservationRepository):
         return self.serialize(await self.collection().find_one({"user_id": _id(user_id), "idempotency_key": key}))
 
     async def has_overlap(self, space_id, starts_at, ends_at):
-        return await self.collection().find_one({"space_id": _id(space_id), "status": "confirmed",
+        return await self.collection().find_one({"space_id": _id(space_id), "status": {"$in": ["pending", "confirmed"]},
             "starts_at": {"$lt": ends_at}, "ends_at": {"$gt": starts_at}}, {"_id": 1}) is not None
 
     async def create(self, data):
@@ -52,13 +53,22 @@ class MongoReservationRepository(ReservationRepository):
         return [self.serialize(x) async for x in self.collection().find({"user_id": _id(user_id)}).sort("starts_at", -1)]
 
     async def cancel(self, reservation_id, user_id):
-        await self.collection().update_one({"_id": _id(reservation_id), "user_id": _id(user_id), "status": "confirmed"},
+        await self.collection().update_one({"_id": _id(reservation_id), "user_id": _id(user_id), "status": {"$in": ["pending", "confirmed"]}},
             {"$set": {"status": "cancelled", "updated_at": datetime.now(timezone.utc)}})
         item = await self.collection().find_one({"_id": _id(reservation_id), "user_id": _id(user_id), "status": "cancelled"})
         return self.serialize(item)
 
     async def confirm(self, reservation_id, user_id):
-        raise NotImplementedError("T3")
+        item = await self.collection().find_one_and_update(
+            {"_id": _id(reservation_id), "user_id": _id(user_id), "status": "pending"},
+            {"$set": {"status": "confirmed", "updated_at": datetime.now(timezone.utc)}},
+            return_document=ReturnDocument.AFTER)
+        return self.serialize(item)
 
     async def expire_overdue(self, starts_before):
-        raise NotImplementedError("T3")
+        query = {"status": "pending", "starts_at": {"$lt": starts_before}}
+        ids = [doc["_id"] async for doc in self.collection().find(query, {"_id": 1})]
+        if ids:
+            await self.collection().update_many({"_id": {"$in": ids}, "status": "pending"},
+                {"$set": {"status": "expired", "updated_at": datetime.now(timezone.utc)}})
+        return [str(item_id) for item_id in ids]

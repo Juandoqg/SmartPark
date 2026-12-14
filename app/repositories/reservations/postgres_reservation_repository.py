@@ -24,7 +24,7 @@ class PostgresReservationRepository(ReservationRepository):
 
     async def has_overlap(self, space_id, starts_at, ends_at):
         async with PostgresDB.get_pool().acquire() as conn:
-            return await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM reservations WHERE space_id=$1 AND status='confirmed'
+            return await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM reservations WHERE space_id=$1 AND status IN ('pending','confirmed')
                 AND starts_at < $3 AND ends_at > $2)""", as_uuid(space_id), starts_at, ends_at)
 
     @translate_constraint_errors
@@ -32,7 +32,7 @@ class PostgresReservationRepository(ReservationRepository):
         async with PostgresDB.get_pool().acquire() as conn:
             async with conn.transaction():
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", data["space_id"])
-                if await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM reservations WHERE space_id=$1 AND status='confirmed'
+                if await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM reservations WHERE space_id=$1 AND status IN ('pending','confirmed')
                     AND starts_at < $3 AND ends_at > $2)""", as_uuid(data["space_id"]), data["starts_at"], data["ends_at"]):
                     raise RepositoryConflictError("El espacio ya está reservado en ese horario")
                 row = await conn.fetchrow("""INSERT INTO reservations
@@ -53,11 +53,17 @@ class PostgresReservationRepository(ReservationRepository):
     async def cancel(self, reservation_id, user_id):
         async with PostgresDB.get_pool().acquire() as conn:
             row = await conn.fetchrow("""UPDATE reservations SET status='cancelled', updated_at=NOW()
-                WHERE id=$1 AND user_id=$2 AND status='confirmed' RETURNING *""", as_uuid(reservation_id), as_uuid(user_id))
+                WHERE id=$1 AND user_id=$2 AND status IN ('pending','confirmed') RETURNING *""", as_uuid(reservation_id), as_uuid(user_id))
         return _row(row)
 
     async def confirm(self, reservation_id, user_id):
-        raise NotImplementedError("T3")
+        async with PostgresDB.get_pool().acquire() as conn:
+            row = await conn.fetchrow("""UPDATE reservations SET status='confirmed', updated_at=NOW()
+                WHERE id=$1 AND user_id=$2 AND status='pending' RETURNING *""", as_uuid(reservation_id), as_uuid(user_id))
+        return _row(row)
 
     async def expire_overdue(self, starts_before):
-        raise NotImplementedError("T3")
+        async with PostgresDB.get_pool().acquire() as conn:
+            rows = await conn.fetch("""UPDATE reservations SET status='expired', updated_at=NOW()
+                WHERE status='pending' AND starts_at < $1 RETURNING id""", starts_before)
+        return [str(row["id"]) for row in rows]
