@@ -109,11 +109,9 @@ class ReservationServiceImpl(ReservationService):
 
     async def expire_overdue(self):
         starts_before = datetime.now(timezone.utc) - timedelta(minutes=settings.RESERVATION_CONFIRM_GRACE_MINUTES)
-        expired_ids = await self.reservation_repository.expire_overdue(starts_before)
-        if self.cache:
-            for reservation_id in expired_ids:
-                await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation_id)
-        # The repository returns only ids, so parking_id is unknown here and stays None.
-        for reservation_id in expired_ids:
-            await record_event(self.event_repository, "reservation.expired", None, reservation_id, None,
-                               {"starts_before": starts_before})
+        expired = await self.reservation_repository.expire_overdue(starts_before)
+        for reservation in expired:
+            if self.cache:
+                await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation["id"])
+            await record_event(self.event_repository, "reservation.expired", reservation["parking_id"],
+                               reservation["id"], reservation["user_id"], {"starts_before": starts_before})

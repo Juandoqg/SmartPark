@@ -194,14 +194,19 @@ async def test_reservation_cancel_records_reservation_cancelled_event():
 async def test_reservation_expiry_records_one_event_per_expired_id():
     events = AsyncMock()
     service, reservations = reservation_service(events)
-    reservations.expire_overdue.return_value = ["r1", "r2"]
+    reservations.expire_overdue.return_value = [
+        {"id": "r1", "parking_id": "p1", "user_id": "u1"},
+        {"id": "r2", "parking_id": "p2", "user_id": "u2"},
+    ]
 
     await service.expire_overdue()
 
     assert events.record.await_count == 2
     first, second = (call.args[0] for call in events.record.await_args_list)
-    assert (first["type"], first["entity_id"]) == ("reservation.expired", "r1")
-    assert (second["type"], second["entity_id"]) == ("reservation.expired", "r2")
+    assert (first["type"], first["entity_id"], first["parking_id"], first["user_id"]) == (
+        "reservation.expired", "r1", "p1", "u1")
+    assert (second["type"], second["entity_id"], second["parking_id"], second["user_id"]) == (
+        "reservation.expired", "r2", "p2", "u2")
 
 
 @pytest.mark.asyncio

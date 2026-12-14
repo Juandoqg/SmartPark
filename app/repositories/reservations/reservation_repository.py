@@ -22,5 +22,5 @@ class ReservationRepository(ABC):
         """Set pending -> confirmed for the owner; return the updated reservation or None."""
 
     @abstractmethod
-    async def expire_overdue(self, starts_before) -> list[str]:
-        """Set pending reservations with starts_at < starts_before to expired; return their ids."""
+    async def expire_overdue(self, starts_before) -> list[dict]:
+        """Set pending reservations with starts_at < starts_before to expired; return their id, parking_id and user_id."""

@@ -67,8 +67,9 @@ class MongoReservationRepository(ReservationRepository):
 
     async def expire_overdue(self, starts_before):
         query = {"status": "pending", "starts_at": {"$lt": starts_before}}
-        ids = [doc["_id"] async for doc in self.collection().find(query, {"_id": 1})]
-        if ids:
-            await self.collection().update_many({"_id": {"$in": ids}, "status": "pending"},
+        docs = [doc async for doc in self.collection().find(query, {"_id": 1, "parking_id": 1, "user_id": 1})]
+        if docs:
+            await self.collection().update_many({"_id": {"$in": [doc["_id"] for doc in docs]}, "status": "pending"},
                 {"$set": {"status": "expired", "updated_at": datetime.now(timezone.utc)}})
-        return [str(item_id) for item_id in ids]
+        return [{"id": str(doc["_id"]), "parking_id": str(doc["parking_id"]), "user_id": str(doc["user_id"])}
+                for doc in docs]

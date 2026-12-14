@@ -153,7 +153,7 @@ async def test_expire_overdue_runs_before_create_list_and_confirm():
 async def test_expire_overdue_expires_pending_past_grace_and_untracks_ids():
     cache = FakeCache()
     service, repository = make_service(cache)
-    repository.expire_overdue.return_value = ["r7", "r8"]
+    repository.expire_overdue.return_value = [{"id": "r7", "parking_id": "p1", "user_id": "u1"}, {"id": "r8", "parking_id": "p1", "user_id": "u2"}]
 
     await service.expire_overdue()
 
@@ -167,7 +167,7 @@ async def test_reservation_rules_work_without_cache():
     service, repository = make_service(cache=None)
     repository.confirm.return_value = {"id": "r1", "status": "confirmed"}
     repository.cancel.return_value = {"id": "r1", "status": "cancelled"}
-    repository.expire_overdue.return_value = ["r7"]
+    repository.expire_overdue.return_value = [{"id": "r7", "parking_id": "p1", "user_id": "u1"}]
 
     created = await service.create(make_create_data(), USER)
     await service.list_mine(USER)

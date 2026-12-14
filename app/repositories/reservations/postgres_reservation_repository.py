@@ -64,5 +64,6 @@ class PostgresReservationRepository(ReservationRepository):
     async def expire_overdue(self, starts_before):
         async with PostgresDB.get_pool().acquire() as conn:
             rows = await conn.fetch("""UPDATE reservations SET status='expired', updated_at=NOW()
-                WHERE status='pending' AND starts_at < $1 RETURNING id""", starts_before)
-        return [str(row["id"]) for row in rows]
+                WHERE status='pending' AND starts_at < $1 RETURNING id, parking_id, user_id""", starts_before)
+        return [{"id": str(row["id"]), "parking_id": str(row["parking_id"]), "user_id": str(row["user_id"])}
+                for row in rows]
