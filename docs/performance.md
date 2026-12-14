@@ -74,11 +74,11 @@ Repetición en la ejecución 3 (mismo diseño, distinta corrida): sin caché, oc
 
 ## Análisis
 
-**Redis en reportes.** Es la mejora más clara. El reporte `revenue` baja su latencia media de 18,05 a 5,10 ms y sube de 551 a 1940 req/s. Esto es consistente con el costo de la agregación: `$lookup`/`$facet` sobre las sesiones es el paso caro, y con TTL de 60 s las peticiones repetidas con los mismos parámetros se sirven desde caché. `occupancy` tiene un costo de agregación bajo, así que la mejora es menor.
+**Redis en reportes.** Es la mejora más clara. El reporte `revenue` baja su latencia media de 18,05 a 5,10 ms y sube de 551 a 1940 req/s. Esto es consistente con el costo de la agregación: filtrar y agrupar en cada petición las sesiones completadas del rango (`$match` + `$group` sobre `parking_sessions`) es el paso caro, y con TTL de 60 s las peticiones repetidas con los mismos parámetros se sirven desde caché. `occupancy` tiene un costo de agregación bajo, así que la mejora es menor.
 
 **Redis en lecturas y escritura.** No se observó una mejora consistente. En `availability` la media fue prácticamente igual (9,36 frente a 9,40 ms) y el p95 empeoró (11,55 frente a 15,24 ms). En la ejecución 3 la caché sí mejoró la media (9,14 frente a 7,50 ms), lo que indica que la diferencia está dentro del ruido de la medición. Con un conjunto pequeño, MongoDB responde rápido sin caché, y cada lectura con Redis añade un viaje de red. En `write`, Redis empeoró la latencia (11,30 a 15,33 ms); el coste de los bloqueos de espacio en Redis es una explicación plausible, aunque no se midió aisladamente.
 
-**PostgreSQL frente a MongoDB.** En los endpoints compartidos, las diferencias son pequeñas (dentro de aproximadamente un 10 %):
+**PostgreSQL frente a MongoDB.** En los endpoints compartidos, las diferencias son pequeñas (dentro de aproximadamente un 15 %):
 
 - `parkings`: MongoDB un poco más rápido (4,25 frente a 4,84 ms).
 - `reservations`: PostgreSQL un poco más rápido (4,85 frente a 5,32 ms).
@@ -97,7 +97,7 @@ En una carga pequeña, la diferencia entre motores viene más del diseño de las
 - Las cachés están calientes: la caché de disponibilidad (TTL 30 s) y la de reportes (TTL 60 s) se llenan en el primer segundo.
 - Los reportes solo se miden en MongoDB, por diseño de la especificación.
 - En PostgreSQL no hay pagos: las 10 sesiones quedan cerradas sin pago. El conjunto difiere en eso.
-- Una sola corrida para las configuraciones a y c. La configuración b y los reportes se repitieron una vez (ejecución 3). El ruido entre corridas es de varios por ciento en los endpoints y mayor en algunos de ellos (por ejemplo, `availability` con Redis).
+- Una sola corrida para la configuración a. Las configuraciones b y c (incluidos los reportes) se repitieron una vez (ejecución 3); los resultados crudos de esa repetición no se guardaron en el repositorio. El ruido entre corridas es de varios por ciento en los endpoints y mayor en algunos de ellos (por ejemplo, `availability` con Redis).
 - No se registró la versión de la imagen `grafana/k6`.
 
 ## Defecto encontrado en la aplicación

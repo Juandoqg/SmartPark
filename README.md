@@ -441,7 +441,7 @@ Los reportes se calculan con agregaciones de MongoDB (`$match`, `$group`, `$look
 
 `GET /api/v1/reports/revenue?date_from=...&date_to=...` devuelve, por sede y moneda, los ingresos (`revenue`), la cantidad de sesiones completadas y la duración promedio en minutos de las sesiones cuya salida ocurrió en el rango. `date_from` se incluye y `date_to` se excluye; ambas son fechas ISO 8601 y, si no traen zona horaria, se interpretan como UTC. `parking_id` es opcional. El índice `sessions_by_status_exit_date` respalda el filtro por estado y fecha de salida.
 
-Todos los reportes aceptan `start` y `end` en ISO 8601 (`start` incluido, `end` excluido; sin zona horaria se interpretan como UTC) y responden `422` si `start` no es anterior a `end`. Las tasas son porcentajes de 0 a 100 y las horas están en UTC. Cada resultado se guarda en Redis como `smartpark:report:{nombre}:{parámetros}` durante `REDIS_REPORT_TTL_SECONDS` (60 segundos por defecto); sin Redis, el reporte se calcula en cada petición.
+Los reportes `peak-hours`, `sessions`, `reservations`, `parkings-comparison` y `users` aceptan `start` y `end` opcionales en ISO 8601 (`start` incluido, `end` excluido; sin zona horaria se interpretan como UTC) y responden `422` si `start` no es anterior a `end`. Las tasas son porcentajes de 0 a 100 y las horas están en UTC. Todos los reportes (incluidos `occupancy` y `revenue`) guardan su resultado en Redis como `smartpark:report:{nombre}:{parámetros}` durante `REDIS_REPORT_TTL_SECONDS` (60 segundos por defecto); sin Redis, el reporte se calcula en cada petición.
 
 | Endpoint | Parámetros | Filtra por | Campos principales |
 |---|---|---|---|

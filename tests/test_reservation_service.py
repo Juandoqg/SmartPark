@@ -178,3 +178,16 @@ async def test_reservation_rules_work_without_cache():
     assert created["status"] == "pending"
     assert confirmed["status"] == "confirmed"
     assert cancelled["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_mongo_cancel_returns_none_when_reservation_is_already_cancelled(monkeypatch):
+    from app.repositories.reservations import mongo_reservation_repository as module
+
+    collection = AsyncMock()
+    collection.find_one_and_update.return_value = None  # nothing pending/confirmed matched
+    collection.find_one.return_value = {"_id": "x", "status": "cancelled"}  # it exists, already cancelled
+    repository = module.MongoReservationRepository()
+    monkeypatch.setattr(repository, "collection", lambda: collection)
+
+    assert await repository.cancel("a" * 24, "b" * 24) is None
