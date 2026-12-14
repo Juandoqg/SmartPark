@@ -2,7 +2,7 @@
 
 Sistema inteligente de gestión de parqueaderos desarrollado con **Python, FastAPI y MongoDB**.
 
-SmartPark permite administrar parqueaderos, espacios, usuarios, vehículos, reservas, estancias y pagos, además de generar reportes estadísticos sobre ocupación e ingresos.
+SmartPark permite administrar parqueaderos, espacios, usuarios, vehículos, reservas, estancias y pagos, además de generar alertas, eventos y reportes estadísticos sobre ocupación, ingresos y comportamiento de los usuarios. Incluye una interfaz web en `/app`.
 
 ## 🛠️ Tecnologías
 
@@ -193,7 +193,7 @@ El backend exige teléfono y almacena la contraseña como hash Argon2; nunca la 
 - `POST /api/v1/auth/login`: recibe `username` (el correo) y `password` como formulario `application/x-www-form-urlencoded`; responde con JWT Bearer.
 - `GET /api/v1/auth/me`: retorna el usuario autenticado y su rol.
 - Los roles disponibles son `user`, `manager` y `admin`. Un administrador puede asignar `manager` mediante `PATCH /api/v1/users/{user_id}` con `{"role":"manager"}`.
-- El helper `require_manager` autoriza `manager` y `admin` para proteger los endpoints de reportes. Los reportes deben declarar `Depends(require_manager)` cuando se implementen.
+- El helper `require_manager` autoriza `manager` y `admin`; protege los reportes, las alertas y los eventos.
 - El registro y login son públicos. Las consultas operativas requieren token; la gestión de usuarios, vehículos, sedes y espacios requiere rol `admin`.
 
 Configura `JWT_SECRET_KEY` con un valor aleatorio de al menos 32 caracteres y define `ADMIN_EMAIL` en `.env`. Puedes generar la clave con `python -c "import secrets; print(secrets.token_hex(32))"`. Los tokens usan algoritmo HS256 y vencen según `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`.
@@ -274,16 +274,16 @@ MongoDB
 
 ## 🧪 10. Ejecutar pruebas
 
-Para ejecutar las pruebas automatizadas:
+Con el entorno virtual activado, ejecutar desde la raíz del proyecto:
 
 ```bash
-pytest
+python -m pytest -q
 ```
 
 Para visualizar los resultados detallados:
 
 ```bash
-pytest -v
+python -m pytest -v
 ```
 
 ## 🔄 11. Detener la aplicación
@@ -318,7 +318,7 @@ Proyecto académico desarrollado por:
 
 ## Comparación de MongoDB y PostgreSQL
 
-La persistencia de usuarios y vehículos se puede elegir al iniciar con `DATABASE_BACKEND`. Los servicios usan contratos de repositorio compartidos; cada base implementa su propio adaptador.
+La persistencia se puede elegir al iniciar con `DATABASE_BACKEND`. Usuarios, vehículos, sedes, espacios, tarifas, reservas y sesiones funcionan con MongoDB y PostgreSQL. Pagos, alertas, eventos y reportes solo están disponibles con MongoDB y responden `501` con PostgreSQL. Los servicios usan contratos de repositorio compartidos; cada base implementa su propio adaptador.
 
 Con Docker Compose, MongoDB sigue siendo la opción inicial. Para probar PostgreSQL, inicia con la variable de entorno:
 
@@ -367,23 +367,150 @@ Redis almacena temporalmente el resultado de disponibilidad por sede y tipo de v
 
 En `.env`, configurar `REDIS_ENABLED=true` para activar la integración o `false` para ejecutar sin ella. `REDIS_URL` define la conexión. Con Docker Compose, Redis está disponible en el puerto 6379; la aplicación no usa la caché cuando la opción está desactivada.
 
+### Uso de Redis
+
+| Uso | Clave | TTL | Sin Redis |
+|---|---|---|---|
+| Disponibilidad por sede y tipo | `smartpark:availability:{parking_id}:{vehicle_type}` (`all` si no se filtra) | `REDIS_AVAILABILITY_TTL_SECONDS` | Consulta directa a la base de datos |
+| Lock por espacio al reservar | `smartpark:space-lock:{space_id}` | 15 s | Sin lock; solo aplica la validación de solapamiento en la base |
+| Idempotencia de pagos | `smartpark:idempotency:payment:{idempotency_key}` | `REDIS_IDEMPOTENCY_TTL_SECONDS` (86400 por defecto) | Índices únicos de MongoDB |
+| Alertas | ZSET `smartpark:alerts:reservations` (score = fecha límite de confirmación) y `smartpark:alerts:sessions` (score = entrada) | Sin TTL; los miembros se quitan al confirmar, cancelar, expirar o salir | Consulta equivalente en MongoDB |
+| Caché de reportes | `smartpark:report:{nombre}:{parámetros JSON}` | `REDIS_REPORT_TTL_SECONDS` (60 por defecto) | El reporte se calcula en cada petición |
+
+Si Redis falla al leer o escribir caché, la operación continúa con la base de datos. La excepción es el lock de reservas: si no puede adquirirse, la reserva responde `409`.
+
 ### Tarifas y reservas
 
 Las tarifas se guardan en la colección `tariffs` y se consultan por sede, tipo de vehículo y estado. Un administrador o manager puede crearlas con `POST /api/v1/parkings/{parking_id}/tariffs` (el cuerpo incluye `parking_id`, `name`, `vehicle_type`, `hourly_rate` y, opcionalmente, `currency`, `reservation_rate` y `billing_increment_minutes`). `GET` lista las tarifas; `PATCH /api/v1/parkings/{parking_id}/tariffs/{tariff_id}` actualiza precio, nombre, incremento o estado. Desactivar una tarifa conserva su historial.
 
-Un usuario autenticado crea una reserva con `POST /api/v1/reservations`, enviando `space_id`, `vehicle_id`, `tariff_id`, `starts_at`, `ends_at` (fechas ISO 8601 con zona horaria) y `idempotency_key` (única por usuario). `GET /api/v1/reservations` lista sus reservas y `POST /api/v1/reservations/{reservation_id}/cancel` cancela una reserva confirmada. El cálculo estimado suma la tarifa de reserva y el cobro por bloques configurados, redondeando cada fracción al siguiente bloque. La reserva conserva una copia de la tarifa y el estimado para que cambios futuros no alteren el precio histórico; el cobro final pertenece al flujo de salida/pago.
+Un usuario autenticado crea una reserva con `POST /api/v1/reservations`, que queda en estado `pending`, enviando `space_id`, `vehicle_id`, `tariff_id`, `starts_at`, `ends_at` (fechas ISO 8601 con zona horaria) y `idempotency_key` (única por usuario). `GET /api/v1/reservations` lista sus reservas y `POST /api/v1/reservations/{reservation_id}/cancel` cancela una reserva `pending` o `confirmed`. El cálculo estimado suma la tarifa de reserva y el cobro por bloques configurados, redondeando cada fracción al siguiente bloque. La reserva conserva una copia de la tarifa y el estimado para que cambios futuros no alteren el precio histórico; el cobro final pertenece al flujo de salida/pago.
+
+#### Ciclo de vida de la reserva
+
+| Estado | Significado |
+|---|---|
+| `pending` | Creada; debe confirmarse antes de `starts_at + RESERVATION_CONFIRM_GRACE_MINUTES` (15 minutos por defecto) |
+| `confirmed` | Confirmada por su dueño con `POST /api/v1/reservations/{reservation_id}/confirm` |
+| `cancelled` | Cancelada desde `pending` o `confirmed` |
+| `expired` | `pending` que superó su fecha límite de confirmación |
+
+- Confirmar solo funciona desde `pending` y solo para el dueño. Si la reserva no existe, no está pendiente, no es del usuario o ya venció, responde `404`.
+- Cancelar responde `404` si la reserva no existe, no es del usuario o ya no está `pending` ni `confirmed`.
+- Las reservas `pending` y `confirmed` bloquean el solapamiento de horarios en el mismo espacio.
+- La expiración es perezosa: no hay tareas en segundo plano. Al crear, listar o confirmar reservas, el servidor marca como `expired` las reservas `pending` vencidas y registra el evento `reservation.expired`.
 
 Las sesiones representan las estancias reales, independientemente de que exista una reserva. `POST /api/v1/sessions/entry` inicia una sesión con `parking_id`, `space_id`, `vehicle_id`, `tariff_id` e `idempotency_key`. El usuario solo puede ingresar un vehículo propio; manager/admin puede registrar ingresos operativos. La API valida sede, compatibilidad y tarifa activa, guarda una copia de la tarifa, marca el espacio ocupado y evita más de una sesión activa por espacio. `GET /api/v1/sessions` lista las sesiones del usuario; manager/admin puede consultar todas, filtrando por `parking_id` y `status` (`active` o `completed`).
 
-`POST /api/v1/sessions/{session_id}/exit` cierra la sesión del usuario autenticado o permite que manager/admin registre la salida. El servidor calcula duración real en minutos y cobra bloques completos con `hourly_rate` y `billing_increment_minutes`, redondeando el importe a dos decimales. La sesión queda con `payment_status: pending`; el registro de pagos es un flujo separado. La salida libera el espacio e invalida la caché Redis de disponibilidad.
+`POST /api/v1/sessions/{session_id}/exit` cierra la sesión del usuario autenticado o permite que manager/admin registre la salida. El servidor calcula duración real en minutos y cobra bloques completos con `hourly_rate` y `billing_increment_minutes`, redondeando el importe a dos decimales. La sesión queda con `payment_status: pending` hasta que se registre su pago (ver Pagos). La salida libera el espacio e invalida la caché Redis de disponibilidad.
+
+### Pagos
+
+`POST /api/v1/sessions/{session_id}/payments` registra el cobro de una sesión cerrada por su `total_amount` exacto.
+
+```json
+{
+  "method": "cash",
+  "idempotency_key": "pago-sesion-0001"
+}
+```
+
+- `method`: `cash`, `card` o `transfer`. `idempotency_key`: entre 8 y 128 caracteres. Los campos desconocidos se rechazan.
+- Responde `201` con el pago (`id`, `session_id`, `parking_id`, `user_id`, `amount`, `method`, `status: "paid"`, `idempotency_key`, `created_at`) y marca la sesión con `payment_status: paid`.
+- `GET /api/v1/sessions/{session_id}/payments` lista los pagos de la sesión.
+- Pueden consultarla el dueño de la sesión, `manager` y `admin`. Otro usuario recibe `403`.
+
+| Código | Caso |
+|---|---|
+| 201 | Pago registrado |
+| 404 | La sesión no existe |
+| 403 | La sesión pertenece a otro usuario |
+| 409 | La sesión sigue activa, ya fue pagada o la clave de idempotencia ya se usó |
+| 422 | Datos inválidos |
+| 501 | Backend PostgreSQL |
+
+Evitar duplicados: con Redis, la clave se reserva con `SET NX` en `smartpark:idempotency:payment:{idempotency_key}` durante `REDIS_IDEMPOTENCY_TTL_SECONDS`. Siempre existen índices únicos en MongoDB para `payments.idempotency_key` y `payments.session_id`. Un reintento con la misma clave responde `409` y no devuelve el pago original; ese pago se consulta con `GET`.
 
 MongoDB y PostgreSQL conservan los datos persistentes mediante repositorios específicos seleccionados por `DATABASE_BACKEND`. Redis conserva la caché de disponibilidad existente y adquiere un lock temporal por espacio durante la creación de una reserva; el lock tiene TTL de 15 segundos y se libera solo si pertenece a esa operación. Ambos backends garantizan una clave única de idempotencia por usuario y mantienen índices de consulta por espacio/horario y usuario/fecha.
 
 
 ### Reportes
 
-Los reportes se calculan con agregaciones de MongoDB (`$match`, `$group`, `$lookup`, `$project`, `$sort`) y requieren rol `manager` o `admin`. Solo están disponibles con `DATABASE_BACKEND=mongodb`; con PostgreSQL responden `501`.
+Los reportes se calculan con agregaciones de MongoDB (`$match`, `$group`, `$lookup`, `$unionWith`, `$project`, `$sort`) y requieren rol `manager` o `admin`. Solo están disponibles con `DATABASE_BACKEND=mongodb`; con PostgreSQL responden `501`.
 
 `GET /api/v1/reports/occupancy` devuelve, por sede, el total de espacios, la cantidad en cada estado (`available`, `occupied`, `reserved`, `out_of_service`) y `occupancy_rate`: el porcentaje de espacios ocupados sobre los que están en servicio. El parámetro opcional `parking_id` limita el resultado a una sede.
 
 `GET /api/v1/reports/revenue?date_from=...&date_to=...` devuelve, por sede y moneda, los ingresos (`revenue`), la cantidad de sesiones completadas y la duración promedio en minutos de las sesiones cuya salida ocurrió en el rango. `date_from` se incluye y `date_to` se excluye; ambas son fechas ISO 8601 y, si no traen zona horaria, se interpretan como UTC. `parking_id` es opcional. El índice `sessions_by_status_exit_date` respalda el filtro por estado y fecha de salida.
+
+Todos los reportes aceptan `start` y `end` en ISO 8601 (`start` incluido, `end` excluido; sin zona horaria se interpretan como UTC) y responden `422` si `start` no es anterior a `end`. Las tasas son porcentajes de 0 a 100 y las horas están en UTC. Cada resultado se guarda en Redis como `smartpark:report:{nombre}:{parámetros}` durante `REDIS_REPORT_TTL_SECONDS` (60 segundos por defecto); sin Redis, el reporte se calcula en cada petición.
+
+| Endpoint | Parámetros | Filtra por | Campos principales |
+|---|---|---|---|
+| `GET /api/v1/reports/peak-hours` | `parking_id`, `start`, `end` | Entrada de la sesión (`entry_at`) | `day_of_week` (1 = lunes ... 7 = domingo), `hour` (0-23, UTC), `sessions_count`; ordenado por cantidad descendente |
+| `GET /api/v1/reports/sessions` | `parking_id`, `start`, `end` | Entrada (`entry_at`) | Por sede: `total_sessions`, `completed_sessions`, `avg_duration_minutes`, `min_duration_minutes`, `max_duration_minutes` (duraciones solo de sesiones completadas) |
+| `GET /api/v1/reports/reservations` | `parking_id`, `start`, `end` | Inicio de la reserva (`starts_at`) | Por sede: `pending`, `confirmed`, `cancelled`, `expired`, `completed` |
+| `GET /api/v1/reports/parkings-comparison` | `start`, `end` | Entrada (`entry_at`) | Por sede: `revenue` (sesiones completadas), `sessions_count`, `occupancy_rate` actual (no histórica); ordenado por ingresos |
+| `GET /api/v1/reports/users` | `parking_id`, `start`, `end`, `limit` (1-100, 20 por defecto) | Sesiones por `entry_at`, reservas por `starts_at` | Por usuario: `user_name`, `sessions_count`, `total_spent`, `avg_duration_minutes`, `reservations_count`, `cancelled_reservations`, `cancellation_rate` (%); ordenado por `total_spent` descendente |
+
+Notas:
+
+- `completed` en reservas siempre es `0` hoy, porque ningún flujo asigna ese estado.
+- `/reports/revenue` filtra por fecha de salida (`exit_at`); `parkings-comparison` y `users` usan la fecha de entrada y suman importes sin separar por moneda.
+
+## 🔔 Alertas
+
+Solo para `manager` y `admin`, y solo con MongoDB (`501` con PostgreSQL).
+
+| Endpoint | Parámetro | Devuelve |
+|---|---|---|
+| `GET /api/v1/alerts/reservations-expiring` | `within_minutes` (1-10080, 30 por defecto) | Reservas `pending` cuya fecha límite de confirmación cae dentro de la ventana: `reservation_id`, `parking_id`, `space_id`, `user_id`, `starts_at`, `confirm_deadline`, `minutes_remaining` |
+| `GET /api/v1/alerts/long-sessions` | `over_minutes` (1-100000, 240 por defecto) | Sesiones activas con entrada anterior al umbral: `session_id`, `parking_id`, `space_id`, `vehicle_id`, `user_id`, `entry_at`, `duration_minutes` |
+
+Con Redis, las alertas leen los ZSET de alertas y consultan MongoDB por los ids obtenidos. Sin Redis, o si Redis falla, consultan MongoDB directamente. Si el ZSET existe pero está vacío, la respuesta es una lista vacía sin consultar MongoDB; por eso los registros creados antes de activar Redis no aparecen.
+
+## 🧾 Eventos
+
+`GET /api/v1/events` lista los eventos del más reciente al más antiguo. Solo para `manager` y `admin`, y solo con MongoDB (`501` con PostgreSQL).
+
+Filtros: `parking_id`, `type`, `start` (incluido), `end` (excluido) y `limit` (1-500, 100 por defecto). Cada evento devuelve `id`, `type`, `parking_id`, `entity_id`, `user_id`, `payload` y `created_at`.
+
+| Tipo | `entity_id` | `payload` |
+|---|---|---|
+| `session.entry` | id de la sesión | `space_id`, `vehicle_id` |
+| `session.exit` | id de la sesión | `duration_minutes`, `total_amount` |
+| `reservation.created` | id de la reserva | `space_id`, `starts_at`, `ends_at` |
+| `reservation.confirmed` | id de la reserva | `{}` |
+| `reservation.cancelled` | id de la reserva | `{}` |
+| `reservation.expired` | id de la reserva | `starts_before` |
+| `payment.registered` | id del pago | `session_id`, `amount`, `method` |
+
+Los eventos se registran en la misma operación. Si su escritura falla, el error queda en el log y la operación de negocio no falla.
+
+## 🖥️ Interfaz web
+
+Con la API en ejecución, abre `http://localhost:8000/app`. Con Docker Compose, la API también queda en el puerto 8000. La interfaz es una SPA estática en `frontend/`: no tiene paso de compilación ni dependencias nuevas.
+
+Cubre el inicio de sesión, sedes y disponibilidad, vehículos, reservas (crear, confirmar, cancelar), sesiones (entrada, salida y pago) y, para `manager` y `admin`, reportes, alertas y eventos.
+
+**Limitación conocida:** `POST /api/v1/vehicles` y `GET /api/v1/vehicles/user/{user_id}` requieren rol `admin`. Un usuario normal no puede registrar ni listar sus vehículos desde la interfaz; un administrador debe registrarlos.
+
+## ⚡ Pruebas de performance
+
+La comparación de tiempos entre PostgreSQL, MongoDB sin Redis y MongoDB con Redis, y el efecto de la caché de reportes, está en [docs/performance.md](docs/performance.md). Los escenarios de k6 están en `perf/` y se ejecutan con `perf/run.sh`.
+
+## 🗄️ Colecciones e índices de MongoDB
+
+| Colección | Índices |
+|---|---|
+| `payments` | Únicos: `idempotency_key` (`unique_payment_idempotency`) y `session_id` (`unique_payment_session`) |
+| `parking_events` | `(parking_id, created_at desc)` (`events_by_parking_created`) y `(type, created_at desc)` (`events_by_type_created`) |
+| `reservations` | `(status, starts_at)` (`reservations_by_status_start`) y `(parking_id, created_at desc)` (`reservations_by_parking_created`) |
+| `parking_sessions` | `(status, entry_at)`, `(parking_id, entry_at desc)` y `(user_id, entry_at desc)` |
+
+## ⚠️ Limitaciones conocidas
+
+- La expiración de reservas es perezosa, como se describe en el ciclo de vida; no hay tareas programadas.
+- Ningún flujo asigna el estado `completed` a una reserva.
+- Un reintento de pago con la misma clave responde `409` y no devuelve el pago original.
+- Con Redis, un ZSET de alertas vacío no se completa con MongoDB.
+- Los importes de `parkings-comparison` y `users` no se separan por moneda.
+- La interfaz web no tiene pruebas automatizadas.
