@@ -1,5 +1,8 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from app.config.settings import settings
 from app.database.backend import create_backend
 from app.controllers.user_controller import router as user_router
@@ -55,6 +58,8 @@ app.include_router(report_router, prefix=settings.API_V1_PREFIX)
 app.include_router(payment_router, prefix=settings.API_V1_PREFIX)
 app.include_router(alert_router, prefix=settings.API_V1_PREFIX)
 app.include_router(event_router, prefix=settings.API_V1_PREFIX)
+# Static SPA (no build step); mounted after the API routers so /api/v1 keeps priority.
+app.mount("/app", StaticFiles(directory=Path(__file__).resolve().parent.parent / "frontend", html=True), name="frontend")
 
 
 @app.get("/health", tags=["Health"])
