@@ -1,4 +1,3 @@
-import json
 from uuid import uuid4
 
 from app.database.postgres import PostgresDB, as_uuid, translate_constraint_errors
@@ -13,8 +12,6 @@ def _row(row):
     for key in ("id", "parking_id", "space_id", "user_id", "created_by", "vehicle_id", "tariff_id"):
         if result.get(key) is not None:
             result[key] = str(result[key])
-    if isinstance(result.get("tariff_snapshot"), str):
-        result["tariff_snapshot"] = json.loads(result["tariff_snapshot"])
     return result
 
 
@@ -51,7 +48,7 @@ class PostgresParkingSessionRepository(ParkingSessionRepository):
                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,'active','pending',$10,$11,$9,$9) RETURNING *""",
                     uuid4(), as_uuid(data["parking_id"]), space_id, as_uuid(data["user_id"]), as_uuid(data["created_by"]),
                     as_uuid(data["vehicle_id"]), as_uuid(data["tariff_id"]),
-                    json.dumps(data["tariff_snapshot"], default=str), data["entry_at"],
+                    data["tariff_snapshot"], data["entry_at"],
                     data["idempotency_key"], data["request_fingerprint"])
         return _row(row)
 

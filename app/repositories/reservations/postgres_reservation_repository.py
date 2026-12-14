@@ -1,5 +1,3 @@
-import json
-from datetime import datetime, timezone
 from uuid import uuid4
 from app.database.postgres import PostgresDB, as_uuid, translate_constraint_errors
 from app.repositories.ports import RepositoryConflictError
@@ -35,12 +33,13 @@ class PostgresReservationRepository(ReservationRepository):
                 if await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM reservations WHERE space_id=$1 AND status IN ('pending','confirmed')
                     AND starts_at < $3 AND ends_at > $2)""", as_uuid(data["space_id"]), data["starts_at"], data["ends_at"]):
                     raise RepositoryConflictError("El espacio ya está reservado en ese horario")
+                # The service only creates reservations for the authenticated user, so the creator is the owner.
                 row = await conn.fetchrow("""INSERT INTO reservations
-                    (id, parking_id, space_id, user_id, vehicle_id, tariff_id, tariff_snapshot, estimated_total,
+                    (id, parking_id, space_id, user_id, created_by, vehicle_id, tariff_id, tariff_snapshot, estimated_total,
                      starts_at, ends_at, status, idempotency_key, request_fingerprint)
-                    VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13) RETURNING *""",
+                    VALUES ($1,$2,$3,$4,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13) RETURNING *""",
                     uuid4(), as_uuid(data["parking_id"]), as_uuid(data["space_id"]), as_uuid(data["user_id"]),
-                    as_uuid(data["vehicle_id"]), as_uuid(data["tariff_id"]), json.dumps(data["tariff_snapshot"], default=str),
+                    as_uuid(data["vehicle_id"]), as_uuid(data["tariff_id"]), data["tariff_snapshot"],
                     data["estimated_total"], data["starts_at"], data["ends_at"], data["status"],
                     data["idempotency_key"], data["request_fingerprint"])
         return _row(row)

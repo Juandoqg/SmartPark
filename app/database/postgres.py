@@ -1,10 +1,17 @@
-from functools import wraps
+import json
+from functools import partial, wraps
 from uuid import UUID
 
 import asyncpg
 
 from app.config.settings import settings
 from app.repositories.ports import RepositoryConflictError
+
+
+async def _init_connection(connection):
+    # asyncpg returns jsonb as str by default; decode it once here for every repository.
+    await connection.set_type_codec("jsonb", encoder=partial(json.dumps, default=str),
+                                    decoder=json.loads, schema="pg_catalog")
 
 
 def translate_constraint_errors(method):
@@ -27,6 +34,7 @@ class PostgresDB:
             min_size=1,
             max_size=10,
             command_timeout=10,
+            init=_init_connection,
         )
         async with cls.pool.acquire() as connection:
             await connection.execute("""
@@ -165,6 +173,7 @@ class PostgresDB:
                     parking_id UUID NOT NULL REFERENCES parkings(id) ON DELETE RESTRICT,
                     space_id UUID NOT NULL REFERENCES parking_spaces(id) ON DELETE RESTRICT,
                     user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+                    created_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
                     vehicle_id UUID NOT NULL REFERENCES vehicles(id) ON DELETE RESTRICT,
                     tariff_id UUID NOT NULL REFERENCES tariffs(id) ON DELETE RESTRICT,
                     tariff_snapshot JSONB NOT NULL,
@@ -183,6 +192,10 @@ class PostgresDB:
                     UNIQUE (user_id, idempotency_key)
                 )
             """)
+            # Idempotent upgrade for parking_sessions tables created before created_by existed.
+            await connection.execute("ALTER TABLE parking_sessions ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES users(id) ON DELETE RESTRICT")
+            await connection.execute("UPDATE parking_sessions SET created_by=user_id WHERE created_by IS NULL")
+            await connection.execute("ALTER TABLE parking_sessions ALTER COLUMN created_by SET NOT NULL")
             await connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_active_session_per_space ON parking_sessions(space_id) WHERE status='active'")
             await connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_active_session_per_vehicle ON parking_sessions(vehicle_id) WHERE status='active'")
             await connection.execute("CREATE INDEX IF NOT EXISTS sessions_by_parking_entry_date ON parking_sessions(parking_id, entry_at DESC)")
