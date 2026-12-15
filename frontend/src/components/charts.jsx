@@ -1,148 +1,93 @@
-import { useState } from "react";
-import { niceCeil } from "../lib/format.js";
+import { Fragment } from "react";
+import { AreaChart, BarChart } from "@mantine/charts";
+import { Box, Text, Tooltip } from "@mantine/core";
+import { api } from "../lib/api.js";
+import { useAsync } from "../hooks/useAsync.js";
+import { fmtBucket } from "../lib/format.js";
+import { DAYS } from "../lib/labels.js";
+import { Async } from "./ui.jsx";
 
-// Hand-rolled SVG charts. Colours come from CSS tokens (see styles.css), each
-// chart has an aria-label, and every chart is paired with a table by the caller.
+const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+const pad = (n) => String(n).padStart(2, "0");
 
-const W = 720;
-const H = 260;
-const PAD = { top: 16, right: 16, bottom: 36, left: 56 };
-const PLOT_W = W - PAD.left - PAD.right;
-const PLOT_H = H - PAD.top - PAD.bottom;
-const BASE = PAD.top + PLOT_H;
-
-function gridTicks(top, formatY) {
-  return [0, 0.25, 0.5, 0.75, 1].map((fraction) => {
-    const value = fraction * top;
-    const y = BASE - (value / top) * PLOT_H;
-    return (
-      <g key={fraction}>
-        <line x1={PAD.left} x2={W - PAD.right} y1={y} y2={y} className="chart-grid" />
-        <text x={PAD.left - 8} y={y} textAnchor="end" dominantBaseline="middle" className="chart-tick">
-          {formatY(value)}
-        </text>
-      </g>
-    );
-  });
-}
-
-// Line (or area) over an ordered series, with a crosshair and tooltip on hover.
-// points: [{ label, value }] where label is already formatted for the axis.
-export function LineChart({ points, formatY, yMax, area = false, ariaLabel }) {
-  const [hover, setHover] = useState(null);
-  const n = points.length;
-  const top = yMax ?? niceCeil(Math.max(0, ...points.map((p) => p.value)));
-  const x = (i) => PAD.left + (n <= 1 ? PLOT_W / 2 : (i * PLOT_W) / (n - 1));
-  const y = (value) => BASE - (value / top) * PLOT_H;
-  const line = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
-  const areaPath = n ? `${line} L${x(n - 1).toFixed(1)},${BASE} L${x(0).toFixed(1)},${BASE} Z` : "";
-  const step = Math.max(1, Math.ceil(n / 8));
-
-  function handleMove(event) {
-    if (!n) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const px = ((event.clientX - rect.left) / rect.width) * W;
-    const index = Math.round(((px - PAD.left) / PLOT_W) * (n - 1));
-    setHover(Math.min(n - 1, Math.max(0, index)));
-  }
-
-  const active = hover === null ? null : points[hover];
+// Occupancy (%) over time, one line; fetches its own data so reports and the dashboard share it.
+export function OccupancyChart({ parkingId = "", start, end, bucket = "hour" }) {
+  const state = useAsync(
+    () => api("/reports/occupancy-timeline", { query: { parking_id: parkingId, start, end, bucket } }),
+    [parkingId, start, end, bucket],
+  );
 
   return (
-    <div className="chart">
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        role="img"
-        aria-label={ariaLabel}
-        onMouseMove={handleMove}
-        onMouseLeave={() => setHover(null)}
-      >
-        {gridTicks(top, formatY)}
-        {points.map((p, i) => (i % step === 0 ? (
-          <text key={i} x={x(i)} y={BASE + 20} textAnchor="middle" className="chart-tick">{p.label}</text>
-        ) : null))}
-        {area && areaPath ? <path d={areaPath} className="chart-area" /> : null}
-        <path d={line} className="chart-line" />
-        {active ? (
-          <>
-            <line x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={BASE} className="chart-cursor" />
-            <circle cx={x(hover)} cy={y(active.value)} r={4.5} className="chart-dot" />
-          </>
-        ) : null}
-      </svg>
-      {active ? (
-        <div className="chart-tip" style={{ left: `${(x(hover) / W) * 100}%` }}>
-          <strong>{active.label}</strong>
-          {formatY(active.value)}
-        </div>
-      ) : null}
-    </div>
+    <Async state={state}>
+      {(items) => items.length === 0 ? (
+        <Text c="dimmed" ta="center" py="lg">Sin datos en este rango.</Text>
+      ) : (
+        <AreaChart
+          h={260}
+          data={items.map((item) => ({ intervalo: fmtBucket(item.bucket_start, bucket), ocupacion: item.occupancy_rate }))}
+          dataKey="intervalo"
+          series={[{ name: "ocupacion", color: "teal.6" }]}
+          curveType="monotone"
+          withGradient
+          yAxisProps={{ domain: [0, 100] }}
+          valueFormatter={(value) => `${value} %`}
+        />
+      )}
+    </Async>
   );
 }
 
-// Vertical bars with a direct value label on each bar. items: [{ label, value }].
-export function BarChart({ items, formatValue, ariaLabel, yMax }) {
-  const top = yMax ?? niceCeil(Math.max(0, ...items.map((item) => item.value)));
-  const slot = PLOT_W / Math.max(1, items.length);
-  const barWidth = Math.min(72, slot * 0.6);
+// Sessions per weekday and UTC hour. One hue, opacity = share of the busiest cell.
+// The table next to it lists the exact values.
+export function PeakHoursHeatmap({ items }) {
+  const counts = new Map(items.map((item) => [`${item.day_of_week}-${item.hour}`, item.sessions_count]));
+  const max = Math.max(1, ...items.map((item) => item.sessions_count));
 
   return (
-    <div className="chart">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={ariaLabel}>
-        {gridTicks(top, formatValue)}
-        {items.map((item, i) => {
-          const cx = PAD.left + slot * (i + 0.5);
-          const height = (item.value / top) * PLOT_H;
-          const short = item.label.length > 16 ? `${item.label.slice(0, 15)}…` : item.label;
-          return (
-            <g key={`${item.label}-${i}`}>
-              <rect x={cx - barWidth / 2} y={BASE - height} width={barWidth} height={height} rx={2} className="chart-bar">
-                <title>{`${item.label}: ${formatValue(item.value)}`}</title>
-              </rect>
-              <text x={cx} y={BASE - height - 6} textAnchor="middle" className="chart-value">{formatValue(item.value)}</text>
-              <text x={cx} y={BASE + 20} textAnchor="middle" className="chart-tick">{short}</text>
-            </g>
-          );
-        })}
-      </svg>
-    </div>
+    <Box style={{ overflowX: "auto" }}>
+      <Box style={{ display: "grid", gridTemplateColumns: "84px repeat(24, minmax(24px, 1fr))", gap: 4, minWidth: 720 }}>
+        <span />
+        {HOURS.map((hour) => (
+          <Text key={hour} size="xs" c="dimmed" ta="center">{pad(hour)}</Text>
+        ))}
+        {DAYS.map((day, index) => (
+          <Fragment key={day}>
+            <Text size="sm" c="dimmed" style={{ alignSelf: "center" }}>{day}</Text>
+            {HOURS.map((hour) => {
+              const count = counts.get(`${index + 1}-${hour}`) ?? 0;
+              const label = `${day} ${pad(hour)}:00 UTC: ${count} sesiones`;
+              return (
+                <Tooltip key={hour} label={label} withArrow>
+                  <Box
+                    role="img"
+                    aria-label={label}
+                    h={28}
+                    style={{
+                      borderRadius: 4,
+                      background: count ? "var(--mantine-color-teal-6)" : "var(--mantine-color-default-border)",
+                      opacity: count ? 0.15 + 0.85 * (count / max) : 1,
+                    }}
+                  />
+                </Tooltip>
+              );
+            })}
+          </Fragment>
+        ))}
+      </Box>
+    </Box>
   );
 }
 
-// 7 x 24 grid of counts (rows: weekday, columns: hour). cells: Map "day-hour" -> count
-// where day is ISO 1..7. Intensity is the count relative to the maximum.
-export function Heatmap({ cells, days, describe }) {
-  const max = Math.max(1, ...cells.values());
-  const grid = [<span key="corner" />, ...Array.from({ length: 24 }, (_, hour) => (
-    <span key={`h${hour}`} className="h-hour" aria-hidden="true">{hour % 3 === 0 ? String(hour) : ""}</span>
-  ))];
-
-  days.forEach((day, index) => {
-    grid.push(<span key={`l${index}`} className="h-label">{day.slice(0, 3)}</span>);
-    for (let hour = 0; hour < 24; hour += 1) {
-      const count = cells.get(`${index + 1}-${hour}`) ?? 0;
-      const text = describe(day, hour, count);
-      grid.push(
-        <span
-          key={`${index}-${hour}`}
-          className="heat"
-          style={{ "--heat": count / max }}
-          role="img"
-          title={text}
-          aria-label={text}
-        />,
-      );
-    }
-  });
-
+// One bar per parking; `value` is already numeric.
+export function ParkingBars({ rows, dataKey, label, formatValue, yMax }) {
   return (
-    <div>
-      <div className="heatmap">{grid}</div>
-      <div className="heat-legend">
-        Menos
-        <i aria-hidden="true" />
-        Más
-      </div>
-    </div>
+    <BarChart
+      h={260}
+      data={rows.map((row) => ({ parque: row.parking_name ?? "Sin nombre", [label]: Number(row[dataKey]) }))}
+      dataKey="parque"
+      series={[{ name: label, color: "teal.6" }]}
+      valueFormatter={formatValue}
+      yAxisProps={yMax ? { domain: [0, yMax] } : undefined}
+    />
   );
 }

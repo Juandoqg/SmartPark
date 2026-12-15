@@ -1,20 +1,19 @@
 import { useState } from "react";
-import { useNotify } from "../lib/notify.js";
+import { notifications } from "@mantine/notifications";
 
 // Runs an async action: tracks `pending` for disabling buttons, reports the
-// outcome as a toast, and calls `after` (usually a reload) on success.
+// outcome as a notification, and calls `after` (usually close + reload) on success.
 export function useAction() {
-  const notify = useNotify();
   const [pending, setPending] = useState(false);
 
   async function run(action, successMessage, after) {
     setPending(true);
     try {
       await action();
-      notify(successMessage);
+      notifications.show({ message: successMessage, color: "teal" });
       if (after) await after();
     } catch (error) {
-      notify(error.message, "error");
+      notifications.show({ title: "No se pudo completar", message: error.message, color: "red" });
     } finally {
       setPending(false);
     }

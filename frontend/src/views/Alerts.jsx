@@ -1,42 +1,55 @@
 import { useState } from "react";
+import { Button, Group, NumberInput, Paper, Stack } from "@mantine/core";
 import { api } from "../lib/api.js";
 import { loadCatalog, label } from "../lib/catalog.js";
-import { fmtDate, toIso } from "../lib/format.js";
+import { fmtDate } from "../lib/format.js";
 import { useAsync } from "../hooks/useAsync.js";
-import { Async, DataTable, Field, ShortId, ViewHead } from "../components/ui.jsx";
+import { Async, DataTable, PageHeader, Panel, ShortId } from "../components/ui.jsx";
 
 export default function Alerts({ user }) {
   const catalog = useAsync(() => loadCatalog(user), [user.id]);
-  const [draft, setDraft] = useState({ within: "30", over: "240" });
+  const [draft, setDraft] = useState({ within: 30, over: 240 });
   const [applied, setApplied] = useState(draft);
 
   return (
-    <>
-      <ViewHead title="Alertas" description="Reservas por vencer y estancias prolongadas." />
-      <form
-        className="panel"
-        aria-label="Umbrales de alerta"
+    <Stack gap="lg">
+      <PageHeader title="Alertas" description="Reservas por vencer y estancias prolongadas." />
+      <Paper
+        withBorder
+        radius="md"
+        p="md"
+        component="form"
         onSubmit={(event) => {
           event.preventDefault();
           setApplied(draft);
         }}
       >
-        <div className="form-grid">
-          <Field label="Vencen en los próximos (min)">
-            <input type="number" min="1" max="10080" required value={draft.within} onChange={(e) => setDraft({ ...draft, within: e.target.value })} />
-          </Field>
-          <Field label="Estancias de más de (min)">
-            <input type="number" min="1" max="100000" required value={draft.over} onChange={(e) => setDraft({ ...draft, over: e.target.value })} />
-          </Field>
-          <div className="actions">
-            <button type="submit">Actualizar</button>
-          </div>
-        </div>
-      </form>
+        <Group align="flex-end" wrap="wrap">
+          <NumberInput
+            label="Vencen en los próximos (min)"
+            min={1}
+            max={10080}
+            allowDecimal={false}
+            value={draft.within}
+            onChange={(value) => setDraft({ ...draft, within: value })}
+            w={240}
+          />
+          <NumberInput
+            label="Estancias de más de (min)"
+            min={1}
+            max={100000}
+            allowDecimal={false}
+            value={draft.over}
+            onChange={(value) => setDraft({ ...draft, over: value })}
+            w={240}
+          />
+          <Button type="submit">Actualizar</Button>
+        </Group>
+      </Paper>
       <Async state={catalog}>
         {(cat) => <AlertResults key={JSON.stringify(applied)} catalog={cat} applied={applied} />}
       </Async>
-    </>
+    </Stack>
   );
 }
 
@@ -46,8 +59,7 @@ function AlertResults({ catalog, applied }) {
 
   return (
     <>
-      <section className="panel">
-        <h2>Reservas por vencer</h2>
+      <Panel title="Reservas por vencer">
         <Async state={expiring}>
           {(rows) => (
             <DataTable
@@ -63,9 +75,8 @@ function AlertResults({ catalog, applied }) {
             />
           )}
         </Async>
-      </section>
-      <section className="panel">
-        <h2>Estancias prolongadas</h2>
+      </Panel>
+      <Panel title="Estancias prolongadas">
         <Async state={long}>
           {(rows) => (
             <DataTable
@@ -82,7 +93,7 @@ function AlertResults({ catalog, applied }) {
             />
           )}
         </Async>
-      </section>
+      </Panel>
     </>
   );
 }

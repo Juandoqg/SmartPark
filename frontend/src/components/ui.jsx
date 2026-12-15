@@ -1,92 +1,91 @@
-import { formatValue, humanize } from "../lib/format.js";
-import { FIELD_LABELS } from "../lib/labels.js";
+import { Alert, Badge, Center, Group, Loader, Paper, Table, Text, Title } from "@mantine/core";
 
-export function ViewHead({ title, description }) {
+export function PageHeader({ title, description, actions }) {
   return (
-    <header className="view-head">
-      <h1>{title}</h1>
-      {description ? <p>{description}</p> : null}
-    </header>
+    <Group justify="space-between" align="flex-end" wrap="wrap" gap="md">
+      <div>
+        <Title order={2}>{title}</Title>
+        {description ? <Text c="dimmed" size="sm" mt={4}>{description}</Text> : null}
+      </div>
+      {actions}
+    </Group>
   );
 }
 
-export function Loading() {
-  return <p className="loading" role="status">Cargando…</p>;
+export function Panel({ title, description, actions, children }) {
+  return (
+    <Paper withBorder radius="md" p="lg">
+      {title ? (
+        <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm" mb="md">
+          <div>
+            <Title order={4}>{title}</Title>
+            {description ? <Text size="sm" c="dimmed">{description}</Text> : null}
+          </div>
+          {actions}
+        </Group>
+      ) : null}
+      {children}
+    </Paper>
+  );
 }
 
-export function Alert({ children }) {
-  return <p className="alert" role="alert">{children}</p>;
-}
-
-// Renders the state of an useAsync result: error, loading, or the data.
+// Renders an useAsync result: error, loading, or the data.
 export function Async({ state, children }) {
-  if (state.error) return <Alert>{state.error.message}</Alert>;
-  if (state.loading) return <Loading />;
+  if (state.error) {
+    return <Alert color="red" variant="light" title="No se pudieron cargar los datos">{state.error.message}</Alert>;
+  }
+  if (state.loading) return <Center py="xl"><Loader size="sm" /></Center>;
   return children(state.data);
 }
 
-export function Field({ label, hint, children }) {
+export function StatusBadge({ value, labels, colors = {} }) {
   return (
-    <label className="field">
-      {label}
-      {children}
-      {hint ? <small>{hint}</small> : null}
-    </label>
+    <Badge variant="light" color={colors[value] ?? "gray"} radius="sm">
+      {labels?.[value] ?? value ?? "—"}
+    </Badge>
   );
 }
 
-export function Badge({ status, labels }) {
-  return <span className={`badge badge--${status}`}>{labels?.[status] ?? status ?? "—"}</span>;
+export function Kpi({ label, value, hint, color = "teal" }) {
+  return (
+    <Paper withBorder radius="md" p="md">
+      <Text size="sm" c="dimmed">{label}</Text>
+      <Text fz={30} fw={700} c={`${color}.7`} lh={1.2} mt={4}>{value}</Text>
+      {hint ? <Text size="xs" c="dimmed" mt={4}>{hint}</Text> : null}
+    </Paper>
+  );
+}
+
+// Table with Spanish column labels from `columns`; numeric columns align right.
+export function DataTable({ rows, columns, empty = "Sin resultados para estos filtros." }) {
+  if (!rows.length) return <Text c="dimmed" ta="center" py="lg">{empty}</Text>;
+
+  return (
+    <Table.ScrollContainer minWidth={520}>
+      <Table striped highlightOnHover withTableBorder verticalSpacing="sm">
+        <Table.Thead>
+          <Table.Tr>
+            {columns.map((column) => (
+              <Table.Th key={column.key} ta={column.numeric ? "right" : undefined}>{column.label}</Table.Th>
+            ))}
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {rows.map((row, index) => (
+            <Table.Tr key={row.id ?? index}>
+              {columns.map((column) => (
+                <Table.Td key={column.key} ta={column.numeric ? "right" : undefined}>
+                  {column.render ? column.render(row) : (row[column.key] ?? "—")}
+                </Table.Td>
+              ))}
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+    </Table.ScrollContainer>
+  );
 }
 
 export function ShortId({ id }) {
-  return id ? <code title={id}>{String(id).slice(-6)}</code> : "—";
-}
-
-// Generic table. Columns come first; any other key found in the rows is appended
-// with its Spanish label (or a humanized fallback), so new API fields still show.
-export function DataTable({ rows, columns = [], empty = "Sin resultados para estos filtros." }) {
-  if (!rows.length) return <p className="empty">{empty}</p>;
-
-  const known = new Set(columns.map((column) => column.key));
-  const extras = [...new Set(rows.flatMap((row) => Object.keys(row)))].filter((key) => !known.has(key));
-  const all = [
-    ...columns,
-    ...extras.map((key) => ({ key, label: FIELD_LABELS[key] ?? humanize(key) })),
-  ];
-
-  return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            {all.map((column) => (
-              <th key={column.key} scope="col" className={column.numeric ? "num" : undefined}>{column.label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, index) => (
-            <tr key={row.id ?? index}>
-              {all.map((column) => (
-                <td key={column.key} className={column.numeric ? "num" : undefined}>
-                  {column.render ? column.render(row) : formatValue(row[column.key])}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-// Collapsible data table that sits under a chart as its accessible alternative.
-export function DataDisclosure({ children }) {
-  return (
-    <details className="data-disclosure">
-      <summary>Ver datos en tabla</summary>
-      {children}
-    </details>
-  );
+  return id ? <Text component="code" size="xs" title={id}>{String(id).slice(-6)}</Text> : "—";
 }

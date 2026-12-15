@@ -1,55 +1,58 @@
 import { useState } from "react";
+import { Button, Group, Modal, Stack, TextInput } from "@mantine/core";
+import { useDisclosure } from "@mantine/hooks";
+import { IconPlus } from "@tabler/icons-react";
 import { api } from "../lib/api.js";
 import { loadCatalog, label } from "../lib/catalog.js";
 import { fmtDate, localDateTime, newKey, toIso } from "../lib/format.js";
-import { RESERVATION_STATUS } from "../lib/labels.js";
+import { RESERVATION_COLORS, RESERVATION_STATUS } from "../lib/labels.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { useAction } from "../hooks/useAction.js";
 import { useSpaceSelection } from "../hooks/useSpaceSelection.js";
-import { Async, Badge, DataTable, Field, ViewHead } from "../components/ui.jsx";
+import { Async, DataTable, PageHeader, Panel, StatusBadge } from "../components/ui.jsx";
 import { SpaceFields, VehicleNotice } from "../components/SpaceFields.jsx";
 
 export default function Reservations({ user }) {
-  const [formVersion, setFormVersion] = useState(0);
   const state = useAsync(async () => {
     const [catalog, list] = await Promise.all([loadCatalog(user), api("/reservations")]);
     return { catalog, list };
   }, [user.id]);
+  const [opened, { open, close }] = useDisclosure(false);
 
   return (
-    <>
-      <ViewHead title="Reservas" description="Reserva un espacio y confirma tu llegada." />
+    <Stack gap="lg">
+      <PageHeader
+        title="Reservas"
+        description="Reserva un espacio y confirma tu llegada."
+        actions={<Button leftSection={<IconPlus size={16} />} onClick={open}>Nueva reserva</Button>}
+      />
       <Async state={state}>
         {({ catalog, list }) => (
-          <>
-            <ReservationForm
-              key={formVersion}
-              catalog={catalog}
-              onCreated={() => {
-                setFormVersion((v) => v + 1);
-                state.reload();
-              }}
+          <Panel title="Mis reservas">
+            <DataTable
+              rows={list}
+              columns={[
+                { key: "parking_id", label: "Parqueadero", render: (r) => label(catalog.parkingName, r.parking_id) },
+                { key: "space_id", label: "Espacio", render: (r) => label(catalog.spaceCode, r.space_id) },
+                { key: "vehicle_id", label: "Vehículo", render: (r) => label(catalog.vehiclePlate, r.vehicle_id) },
+                { key: "starts_at", label: "Inicio", render: (r) => fmtDate(r.starts_at) },
+                { key: "ends_at", label: "Fin", render: (r) => fmtDate(r.ends_at) },
+                { key: "status", label: "Estado", render: (r) => <StatusBadge value={r.status} labels={RESERVATION_STATUS} colors={RESERVATION_COLORS} /> },
+                { key: "actions", label: "Acciones", render: (r) => <ReservationActions reservation={r} onChanged={state.reload} /> },
+              ]}
+              empty="No tienes reservas."
             />
-            <section className="panel">
-              <h2>Mis reservas</h2>
-              <DataTable
-                rows={list}
-                columns={[
-                  { key: "parking_id", label: "Parqueadero", render: (r) => label(catalog.parkingName, r.parking_id) },
-                  { key: "space_id", label: "Espacio", render: (r) => label(catalog.spaceCode, r.space_id) },
-                  { key: "vehicle_id", label: "Vehículo", render: (r) => label(catalog.vehiclePlate, r.vehicle_id) },
-                  { key: "starts_at", label: "Inicio", render: (r) => fmtDate(r.starts_at) },
-                  { key: "ends_at", label: "Fin", render: (r) => fmtDate(r.ends_at) },
-                  { key: "status", label: "Estado", render: (r) => <Badge status={r.status} labels={RESERVATION_STATUS} /> },
-                  { key: "actions", label: "Acciones", render: (r) => <ReservationActions reservation={r} onChanged={state.reload} /> },
-                ]}
-                empty="No tienes reservas."
-              />
-            </section>
-          </>
+          </Panel>
         )}
       </Async>
-    </>
+      <Modal opened={opened} onClose={close} title="Nueva reserva" size="lg">
+        <Async state={state}>
+          {({ catalog }) => (
+            <ReservationForm catalog={catalog} onCreated={() => { close(); state.reload(); }} />
+          )}
+        </Async>
+      </Modal>
+    </Stack>
   );
 }
 
@@ -81,21 +84,18 @@ function ReservationForm({ catalog, onCreated }) {
   }
 
   return (
-    <form className="panel" aria-labelledby="reservation-form-title" onSubmit={submit}>
-      <h2 id="reservation-form-title">Nueva reserva</h2>
-      <VehicleNotice catalog={catalog} />
-      <div className="form-grid">
+    <form onSubmit={submit}>
+      <Stack gap="md">
+        <VehicleNotice catalog={catalog} />
         <SpaceFields selection={selection} />
-        <Field label="Inicio">
-          <input type="datetime-local" name="starts_at" required value={starts} onChange={(e) => setStarts(e.target.value)} />
-        </Field>
-        <Field label="Fin">
-          <input type="datetime-local" name="ends_at" required value={ends} onChange={(e) => setEnds(e.target.value)} />
-        </Field>
-        <div className="actions">
-          <button type="submit" disabled={pending || catalog.vehicles.length === 0}>Reservar</button>
-        </div>
-      </div>
+        <Group grow>
+          <TextInput type="datetime-local" label="Inicio" required value={starts} onChange={(e) => setStarts(e.currentTarget.value)} />
+          <TextInput type="datetime-local" label="Fin" required value={ends} onChange={(e) => setEnds(e.currentTarget.value)} />
+        </Group>
+        <Group justify="flex-end">
+          <Button type="submit" loading={pending} disabled={catalog.vehicles.length === 0}>Reservar</Button>
+        </Group>
+      </Stack>
     </form>
   );
 }
@@ -104,30 +104,31 @@ function ReservationActions({ reservation, onChanged }) {
   const { pending, run } = useAction();
   const canConfirm = reservation.status === "pending";
   const canCancel = ["pending", "confirmed"].includes(reservation.status);
-  if (!canConfirm && !canCancel) return <span className="hint">Sin acciones</span>;
+  if (!canConfirm && !canCancel) return <span>—</span>;
 
   return (
-    <div className="actions">
+    <Group gap="xs" wrap="nowrap">
       {canConfirm ? (
-        <button
-          type="button"
-          className="small"
-          disabled={pending}
+        <Button
+          size="compact-sm"
+          variant="light"
+          loading={pending}
           onClick={() => run(() => api(`/reservations/${reservation.id}/confirm`, { method: "POST" }), "Reserva confirmada", onChanged)}
         >
           Confirmar
-        </button>
+        </Button>
       ) : null}
       {canCancel ? (
-        <button
-          type="button"
-          className="small danger"
-          disabled={pending}
+        <Button
+          size="compact-sm"
+          variant="light"
+          color="red"
+          loading={pending}
           onClick={() => run(() => api(`/reservations/${reservation.id}/cancel`, { method: "POST" }), "Reserva cancelada", onChanged)}
         >
           Cancelar
-        </button>
+        </Button>
       ) : null}
-    </div>
+    </Group>
   );
 }

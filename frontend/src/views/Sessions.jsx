@@ -1,73 +1,137 @@
 import { useState } from "react";
+import { Button, Group, Modal, Select, Stack, Text } from "@mantine/core";
+import { useDisclosure } from "@mantine/hooks";
+import { IconPlus } from "@tabler/icons-react";
 import { api } from "../lib/api.js";
 import { loadCatalog, label } from "../lib/catalog.js";
 import { fmtDate, fmtMoney, newKey } from "../lib/format.js";
-import { PAYMENT_METHODS, PAYMENT_STATUS, RESERVATION_STATUS, SESSION_STATUS } from "../lib/labels.js";
+import {
+  PAYMENT_COLORS, PAYMENT_METHODS, PAYMENT_STATUS, RESERVATION_STATUS, SESSION_COLORS, SESSION_STATUS,
+} from "../lib/labels.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { useAction } from "../hooks/useAction.js";
 import { useSpaceSelection } from "../hooks/useSpaceSelection.js";
-import { Async, Badge, DataTable, Field, ViewHead } from "../components/ui.jsx";
+import { Async, DataTable, PageHeader, Panel, StatusBadge } from "../components/ui.jsx";
 import { SpaceFields, VehicleNotice } from "../components/SpaceFields.jsx";
 
+const STATUS_FILTER = [
+  { value: "", label: "Todas" },
+  { value: "active", label: "Activas" },
+  { value: "completed", label: "Completadas" },
+];
+
 export default function Sessions({ user }) {
-  const [formVersion, setFormVersion] = useState(0);
-  const [listVersion, setListVersion] = useState(0);
-  const [draft, setDraft] = useState({ parking_id: "", status: "" });
-  const [applied, setApplied] = useState(draft);
   const state = useAsync(async () => {
     const [catalog, reservations] = await Promise.all([loadCatalog(user), api("/reservations")]);
     return { catalog, reservations };
   }, [user.id]);
 
-  // Entry changes the spaces, reservations and the list; exits and payments only the list and catalog.
+  return (
+    <Stack gap="lg">
+      <PageHeader title="Sesiones" description="Entradas, salidas y cobros de estancias." />
+      <Async state={state}>
+        {({ catalog, reservations }) => (
+          <SessionsBody catalog={catalog} reservations={reservations} onReload={state.reload} />
+        )}
+      </Async>
+    </Stack>
+  );
+}
+
+function SessionsBody({ catalog, reservations, onReload }) {
+  const [draft, setDraft] = useState({ parking_id: "", status: "" });
+  const [applied, setApplied] = useState(draft);
+  const sessions = useAsync(() => api("/sessions", { query: applied }), [applied]);
+  const [entryOpened, { open: openEntry, close: closeEntry }] = useDisclosure(false);
+  const [paymentSession, setPaymentSession] = useState(null);
+
+  // Entries change spaces and reservations too; exits and payments only the list.
   const refresh = () => {
-    state.reload();
-    setListVersion((v) => v + 1);
+    sessions.reload();
+    onReload();
   };
-  const entryDone = () => {
-    setFormVersion((v) => v + 1);
-    refresh();
-  };
+
+  const parkingOptions = [{ value: "", label: "Todos los parqueaderos" }, ...catalog.parkings.map((p) => ({ value: p.id, label: p.name }))];
 
   return (
     <>
-      <ViewHead title="Sesiones" description="Entradas, salidas y cobros de estancias." />
-      <Async state={state}>
-        {({ catalog, reservations }) => (
-          <>
-            <EntryForm key={formVersion} catalog={catalog} reservations={reservations} onDone={entryDone} />
-            <section className="panel">
-              <h2>Sesiones registradas</h2>
-              <form
-                className="form-grid"
-                aria-label="Filtros de sesiones"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  setApplied(draft);
-                }}
-              >
-                <Field label="Parqueadero">
-                  <select value={draft.parking_id} onChange={(e) => setDraft({ ...draft, parking_id: e.target.value })}>
-                    <option value="">Todos</option>
-                    {catalog.parkings.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  </select>
-                </Field>
-                <Field label="Estado">
-                  <select value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value })}>
-                    <option value="">Todas</option>
-                    <option value="active">Activas</option>
-                    <option value="completed">Completadas</option>
-                  </select>
-                </Field>
-                <div className="actions">
-                  <button type="submit" className="secondary">Aplicar filtros</button>
-                </div>
-              </form>
-              <SessionList key={`${JSON.stringify(applied)}-${listVersion}`} filters={applied} catalog={catalog} onChanged={refresh} />
-            </section>
-          </>
-        )}
-      </Async>
+      <Panel
+        title="Sesiones registradas"
+        actions={<Button leftSection={<IconPlus size={16} />} onClick={openEntry}>Registrar entrada</Button>}
+      >
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            setApplied(draft);
+          }}
+        >
+          <Group align="flex-end" mb="md" wrap="wrap">
+            <Select
+              label="Parqueadero"
+              data={parkingOptions}
+              value={draft.parking_id}
+              onChange={(value) => setDraft({ ...draft, parking_id: value ?? "" })}
+              allowDeselect={false}
+              w={240}
+            />
+            <Select
+              label="Estado"
+              data={STATUS_FILTER}
+              value={draft.status}
+              onChange={(value) => setDraft({ ...draft, status: value ?? "" })}
+              allowDeselect={false}
+              w={180}
+            />
+            <Button type="submit" variant="default">Aplicar filtros</Button>
+          </Group>
+        </form>
+        <Async state={sessions}>
+          {(rows) => (
+            <DataTable
+              rows={rows}
+              columns={[
+                { key: "parking_id", label: "Parqueadero", render: (s) => label(catalog.parkingName, s.parking_id) },
+                { key: "space_id", label: "Espacio", render: (s) => label(catalog.spaceCode, s.space_id) },
+                { key: "vehicle_id", label: "Vehículo", render: (s) => label(catalog.vehiclePlate, s.vehicle_id) },
+                { key: "entry_at", label: "Entrada", render: (s) => fmtDate(s.entry_at) },
+                { key: "exit_at", label: "Salida", render: (s) => fmtDate(s.exit_at) },
+                { key: "total_amount", label: "Total", numeric: true, render: (s) => fmtMoney(s.total_amount, s.tariff_snapshot?.currency) },
+                { key: "status", label: "Estado", render: (s) => <StatusBadge value={s.status} labels={SESSION_STATUS} colors={SESSION_COLORS} /> },
+                { key: "payment_status", label: "Pago", render: (s) => <StatusBadge value={s.payment_status} labels={PAYMENT_STATUS} colors={PAYMENT_COLORS} /> },
+                {
+                  key: "actions",
+                  label: "Acciones",
+                  render: (s) => <SessionActions session={s} onExited={refresh} onPayments={() => setPaymentSession(s)} />,
+                },
+              ]}
+              empty="No hay sesiones para estos filtros."
+            />
+          )}
+        </Async>
+      </Panel>
+
+      <Modal opened={entryOpened} onClose={closeEntry} title="Registrar entrada" size="lg">
+        <EntryForm
+          catalog={catalog}
+          reservations={reservations}
+          onDone={() => {
+            closeEntry();
+            refresh();
+          }}
+        />
+      </Modal>
+
+      <Modal opened={paymentSession !== null} onClose={() => setPaymentSession(null)} title="Pagos de la sesión" size="lg">
+        {paymentSession ? (
+          <PaymentsForm
+            session={paymentSession}
+            onPaid={() => {
+              setPaymentSession(null);
+              refresh();
+            }}
+          />
+        ) : null}
+      </Modal>
     </>
   );
 }
@@ -79,19 +143,23 @@ function EntryForm({ catalog, reservations, onDone }) {
   const { pending, run } = useAction();
   const { parkingId } = selection.values;
 
-  const reservationOptions = reservations
-    .filter((r) => r.parking_id === parkingId && ["pending", "confirmed"].includes(r.status))
-    .map((r) => ({
-      value: r.id,
-      label: `${label(catalog.spaceCode, r.space_id)}, ${fmtDate(r.starts_at)} a ${fmtDate(r.ends_at)} (${RESERVATION_STATUS[r.status]})`,
-    }));
+  const reservationOptions = [
+    { value: "", label: "Sin reserva" },
+    ...reservations
+      .filter((r) => r.parking_id === parkingId && ["pending", "confirmed"].includes(r.status))
+      .map((r) => ({
+        value: r.id,
+        label: `${label(catalog.spaceCode, r.space_id)}, ${fmtDate(r.starts_at)} a ${fmtDate(r.ends_at)} (${RESERVATION_STATUS[r.status]})`,
+      })),
+  ];
   // A reservation fixes space, vehicle and tariff; the backend checks it against the entry.
-  const reservation = reservationOptions.some((o) => o.value === reservationId)
-    ? reservations.find((r) => r.id === reservationId)
-    : null;
+  const reservation = reservationId
+    ? reservations.find((r) => r.id === reservationId && r.parking_id === parkingId)
+    : undefined;
   const values = reservation
     ? { ...selection.values, spaceId: reservation.space_id, vehicleId: reservation.vehicle_id, tariffId: reservation.tariff_id }
     : selection.values;
+  const locked = { space: !!reservation, vehicle: !!reservation, tariff: !!reservation };
 
   function submit(event) {
     event.preventDefault();
@@ -112,92 +180,47 @@ function EntryForm({ catalog, reservations, onDone }) {
     );
   }
 
-  const locked = { space: !!reservation, vehicle: !!reservation, tariff: !!reservation };
   return (
-    <form className="panel" aria-labelledby="entry-form-title" onSubmit={submit}>
-      <h2 id="entry-form-title">Registrar entrada</h2>
-      <VehicleNotice catalog={catalog} />
-      <div className="form-grid">
+    <form onSubmit={submit}>
+      <Stack gap="md">
+        <VehicleNotice catalog={catalog} />
         <SpaceFields selection={selection} values={values} locked={locked} />
-        <Field label="Reserva (opcional)" hint="Solo tus reservas pendientes o confirmadas del parqueadero elegido.">
-          <select value={reservation ? reservation.id : ""} onChange={(e) => setReservationId(e.target.value)}>
-            <option value="">Sin reserva</option>
-            {reservationOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        </Field>
-        <div className="actions">
-          <button type="submit" disabled={pending || catalog.vehicles.length === 0}>Registrar entrada</button>
-        </div>
-      </div>
+        <Select
+          label="Reserva"
+          description="Solo tus reservas pendientes o confirmadas del parqueadero elegido."
+          data={reservationOptions}
+          value={reservationId}
+          onChange={(value) => setReservationId(value ?? "")}
+          allowDeselect={false}
+        />
+        <Group justify="flex-end">
+          <Button type="submit" loading={pending} disabled={catalog.vehicles.length === 0}>Registrar entrada</Button>
+        </Group>
+      </Stack>
     </form>
-  );
-}
-
-function SessionList({ filters, catalog, onChanged }) {
-  const list = useAsync(() => api("/sessions", { query: filters }), []);
-  const [paymentsFor, setPaymentsFor] = useState(null);
-
-  return (
-    <Async state={list}>
-      {(sessions) => {
-        const selected = sessions.find((s) => s.id === paymentsFor);
-        return (
-          <>
-            <DataTable
-              rows={sessions}
-              columns={[
-                { key: "parking_id", label: "Parqueadero", render: (s) => label(catalog.parkingName, s.parking_id) },
-                { key: "space_id", label: "Espacio", render: (s) => label(catalog.spaceCode, s.space_id) },
-                { key: "vehicle_id", label: "Vehículo", render: (s) => label(catalog.vehiclePlate, s.vehicle_id) },
-                { key: "entry_at", label: "Entrada", render: (s) => fmtDate(s.entry_at) },
-                { key: "exit_at", label: "Salida", render: (s) => fmtDate(s.exit_at) },
-                { key: "total_amount", label: "Total", numeric: true, render: (s) => fmtMoney(s.total_amount, s.tariff_snapshot?.currency) },
-                { key: "status", label: "Estado", render: (s) => <Badge status={s.status} labels={SESSION_STATUS} /> },
-                { key: "payment_status", label: "Pago", render: (s) => <Badge status={s.payment_status} labels={PAYMENT_STATUS} /> },
-                {
-                  key: "actions",
-                  label: "Acciones",
-                  render: (s) => (
-                    <SessionActions session={s} onExited={onChanged} onPayments={() => setPaymentsFor(s.id)} />
-                  ),
-                },
-              ]}
-              empty="No hay sesiones para estos filtros."
-            />
-            {selected ? (
-              <PaymentsPanel key={selected.id} session={selected} onPaid={() => {
-                setPaymentsFor(null);
-                onChanged();
-              }}
-              />
-            ) : null}
-          </>
-        );
-      }}
-    </Async>
   );
 }
 
 function SessionActions({ session, onExited, onPayments }) {
   const { pending, run } = useAction();
   return (
-    <div className="actions">
+    <Group gap="xs" wrap="nowrap">
       {session.status === "active" ? (
-        <button
-          type="button"
-          className="small"
-          disabled={pending}
+        <Button
+          size="compact-sm"
+          variant="light"
+          loading={pending}
           onClick={() => run(() => api(`/sessions/${session.id}/exit`, { method: "POST" }), "Salida registrada", onExited)}
         >
           Registrar salida
-        </button>
+        </Button>
       ) : null}
-      <button type="button" className="small secondary" onClick={onPayments}>Pagos</button>
-    </div>
+      <Button size="compact-sm" variant="default" onClick={onPayments}>Pagos</Button>
+    </Group>
   );
 }
 
-function PaymentsPanel({ session, onPaid }) {
+function PaymentsForm({ session, onPaid }) {
   const payments = useAsync(() => api(`/sessions/${session.id}/payments`), [session.id]);
   const [method, setMethod] = useState(PAYMENT_METHODS[0].value);
   const [idempotencyKey] = useState(newKey);
@@ -217,8 +240,8 @@ function PaymentsPanel({ session, onPaid }) {
   }
 
   return (
-    <section className="panel" aria-labelledby="payments-title">
-      <h2 id="payments-title">Pagos de la sesión</h2>
+    <Stack gap="md">
+      <Text size="sm" c="dimmed">{`Total de la estancia: ${fmtMoney(session.total_amount, session.tariff_snapshot?.currency)}`}</Text>
       <Async state={payments}>
         {(list) => (
           <DataTable
@@ -227,30 +250,33 @@ function PaymentsPanel({ session, onPaid }) {
               { key: "created_at", label: "Fecha", render: (p) => fmtDate(p.created_at) },
               { key: "method", label: "Método", render: (p) => PAYMENT_METHODS.find((m) => m.value === p.method)?.label ?? p.method },
               { key: "amount", label: "Monto", numeric: true, render: (p) => fmtMoney(p.amount) },
-              { key: "status", label: "Estado", render: (p) => <Badge status={p.status} labels={PAYMENT_STATUS} /> },
+              { key: "status", label: "Estado", render: (p) => <StatusBadge value={p.status} labels={PAYMENT_STATUS} colors={PAYMENT_COLORS} /> },
             ]}
             empty="Aún no hay pagos registrados."
           />
         )}
       </Async>
       {canPay ? (
-        <form className="form-grid" onSubmit={submit}>
-          <Field label="Método">
-            <select name="method" value={method} onChange={(e) => setMethod(e.target.value)}>
-              {PAYMENT_METHODS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-            </select>
-          </Field>
-          <div className="actions">
-            <button type="submit" disabled={pending}>Registrar pago</button>
-          </div>
+        <form onSubmit={submit}>
+          <Group align="flex-end">
+            <Select
+              label="Método"
+              data={PAYMENT_METHODS}
+              value={method}
+              onChange={(value) => setMethod(value ?? PAYMENT_METHODS[0].value)}
+              allowDeselect={false}
+              w={220}
+            />
+            <Button type="submit" loading={pending}>Registrar pago</Button>
+          </Group>
         </form>
       ) : (
-        <p className="hint">
+        <Text size="sm" c="dimmed">
           {session.status === "active"
             ? "La sesión sigue activa: registra la salida antes de cobrar."
             : "Esta sesión ya está pagada."}
-        </p>
+        </Text>
       )}
-    </section>
+    </Stack>
   );
 }

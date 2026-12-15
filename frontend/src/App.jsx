@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
+import {
+  ActionIcon, AppShell, Badge, Burger, Button, Center, Group, Loader, NavLink, Stack, Title, Tooltip,
+  useComputedColorScheme, useMantineColorScheme,
+} from "@mantine/core";
+import { useDisclosure } from "@mantine/hooks";
+import {
+  IconBell, IconCalendarEvent, IconCar, IconLayoutDashboard, IconListDetails, IconLogout,
+  IconMoon, IconParking, IconReportAnalytics, IconSun, IconTicket,
+} from "@tabler/icons-react";
 import { api, session } from "./lib/api.js";
 import { MANAGER_ROLES, ROLE_LABELS } from "./lib/labels.js";
-import { NotifyContext } from "./lib/notify.js";
 import { Login } from "./views/Login.jsx";
+import Dashboard from "./views/Dashboard.jsx";
 import Parkings from "./views/Parkings.jsx";
 import Vehicles from "./views/Vehicles.jsx";
 import Reservations from "./views/Reservations.jsx";
@@ -12,19 +21,20 @@ import Alerts from "./views/Alerts.jsx";
 import Events from "./views/Events.jsx";
 
 const ROUTES = [
-  { path: "parkings", label: "Parqueaderos", View: Parkings },
-  { path: "vehicles", label: "Mis vehículos", View: Vehicles },
-  { path: "reservations", label: "Reservas", View: Reservations },
-  { path: "sessions", label: "Sesiones", View: Sessions },
-  { path: "reports", label: "Reportes", View: Reports, managerOnly: true },
-  { path: "alerts", label: "Alertas", View: Alerts, managerOnly: true },
-  { path: "events", label: "Eventos", View: Events, managerOnly: true },
+  { path: "inicio", label: "Inicio", icon: IconLayoutDashboard, View: Dashboard },
+  { path: "parkings", label: "Parqueaderos", icon: IconParking, View: Parkings },
+  { path: "vehicles", label: "Mis vehículos", icon: IconCar, View: Vehicles },
+  { path: "reservations", label: "Reservas", icon: IconCalendarEvent, View: Reservations },
+  { path: "sessions", label: "Sesiones", icon: IconTicket, View: Sessions },
+  { path: "reports", label: "Reportes", icon: IconReportAnalytics, View: Reports, managerOnly: true },
+  { path: "alerts", label: "Alertas", icon: IconBell, View: Alerts, managerOnly: true },
+  { path: "events", label: "Eventos", icon: IconListDetails, View: Events, managerOnly: true },
 ];
 
 const SESSION_EXPIRED = "Tu sesión expiró. Inicia sesión de nuevo.";
 
 function currentPath() {
-  return location.hash.replace(/^#\/?/, "") || "parkings";
+  return location.hash.replace(/^#\/?/, "") || "inicio";
 }
 
 export default function App() {
@@ -32,15 +42,7 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [notice, setNotice] = useState("");
   const [path, setPath] = useState(currentPath);
-  const [toast, setToast] = useState(null);
-
-  const notify = useCallback((message, tone = "ok") => setToast({ message, tone, id: Date.now() }), []);
-
-  useEffect(() => {
-    if (!toast) return undefined;
-    const timer = setTimeout(() => setToast(null), 4000);
-    return () => clearTimeout(timer);
-  }, [toast]);
+  const [navOpened, { toggle: toggleNav, close: closeNav }] = useDisclosure();
 
   const showLogin = useCallback((message = "") => {
     setUser(null);
@@ -77,53 +79,78 @@ export default function App() {
     showLogin();
   }
 
-  const visible = ROUTES.filter((route) => !route.managerOnly || MANAGER_ROLES.includes(user?.role));
-  let current = ROUTES.find((route) => route.path === path);
-  if (!current || !visible.includes(current)) current = visible[0];
-
-  let screen;
   if (status === "booting") {
-    screen = <p className="loading" role="status">Cargando…</p>;
-  } else if (status === "login") {
-    screen = <Login notice={notice} onLogin={boot} />;
-  } else {
-    const { View } = current;
-    screen = (
-      <div className="shell">
-        <aside className="sidebar">
-          <p className="brand">Smart<span>Park</span></p>
-          <nav className="nav" aria-label="Principal">
-            {visible.map((route) => (
-              <a
-                key={route.path}
-                href={`#/${route.path}`}
-                data-path={route.path}
-                aria-current={route.path === current.path ? "page" : undefined}
-              >
-                {route.label}
-              </a>
-            ))}
-          </nav>
-          <div className="who">
-            <strong>{user.full_name}</strong>
-            {ROLE_LABELS[user.role] ?? user.role}
-          </div>
-          <button type="button" onClick={logout}>Cerrar sesión</button>
-        </aside>
-        <main id="main" tabIndex={-1} key={current.path}>
-          <View user={user} />
-        </main>
-      </div>
-    );
+    return <Center mih="100vh"><Loader /></Center>;
+  }
+  if (status === "login") {
+    return <Login notice={notice} onLogin={boot} />;
   }
 
+  const visible = ROUTES.filter((route) => !route.managerOnly || MANAGER_ROLES.includes(user.role));
+  let current = ROUTES.find((route) => route.path === path);
+  if (!current || !visible.includes(current)) current = visible[0];
+  const { View } = current;
+
   return (
-    <NotifyContext.Provider value={notify}>
-      <a className="skip-link" href="#main">Ir al contenido</a>
-      {screen}
-      <div id="toast" role="status" aria-live="polite" className={toast ? `show${toast.tone === "error" ? " error" : ""}` : ""}>
-        {toast?.message}
-      </div>
-    </NotifyContext.Provider>
+    <AppShell
+      header={{ height: 60 }}
+      navbar={{ width: 232, breakpoint: "sm", collapsed: { mobile: !navOpened } }}
+      padding="md"
+    >
+      <AppShell.Header>
+        <Group h="100%" px="md" justify="space-between" wrap="nowrap">
+          <Group gap="sm" wrap="nowrap">
+            <Burger opened={navOpened} onClick={toggleNav} hiddenFrom="sm" size="sm" aria-label="Mostrar menú" />
+            <Title order={3} c="teal.7">SmartPark</Title>
+          </Group>
+          <Group gap="sm" wrap="nowrap">
+            <Stack gap={0} align="flex-end" visibleFrom="sm">
+              <strong>{user.full_name}</strong>
+            </Stack>
+            <Badge variant="light" color="teal" visibleFrom="xs">{ROLE_LABELS[user.role] ?? user.role}</Badge>
+            <ThemeToggle />
+            <Button variant="default" leftSection={<IconLogout size={16} />} onClick={logout}>Salir</Button>
+          </Group>
+        </Group>
+      </AppShell.Header>
+
+      <AppShell.Navbar p="xs">
+        <Stack gap={4}>
+          {visible.map((route) => {
+            const Icon = route.icon;
+            return (
+              <NavLink
+                key={route.path}
+                component="a"
+                href={`#/${route.path}`}
+                label={route.label}
+                leftSection={<Icon size={18} stroke={1.6} />}
+                active={route.path === current.path}
+                onClick={closeNav}
+              />
+            );
+          })}
+        </Stack>
+      </AppShell.Navbar>
+
+      <AppShell.Main>
+        <View key={current.path} user={user} />
+      </AppShell.Main>
+    </AppShell>
+  );
+}
+
+function ThemeToggle() {
+  const { setColorScheme } = useMantineColorScheme();
+  const computed = useComputedColorScheme("light", { getInitialValueInEffect: true });
+  const next = computed === "dark" ? "light" : "dark";
+  const label = `Cambiar a modo ${next === "dark" ? "oscuro" : "claro"}`;
+
+  return (
+    <Tooltip label={label} withArrow>
+      <ActionIcon variant="default" size="lg" aria-label={label} onClick={() => setColorScheme(next)}>
+        {computed === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
+      </ActionIcon>
+    </Tooltip>
   );
 }
