@@ -1,6 +1,8 @@
+import csv
+import io
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.auth import require_manager
 from app.dependencies import get_report_service
@@ -20,6 +22,33 @@ from app.services.reportservice.report_service import ReportService
 
 router = APIRouter(prefix="/reports", tags=["Reports"], dependencies=[Depends(require_manager)])
 
+SPACE_STATUSES = ("available", "occupied", "reserved", "out_of_service")
+
+
+def _occupancy_csv(rows):
+    """Render occupancy rows as a downloadable CSV (UTF-8 with BOM for Excel)."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([
+        "parking_id", "parking_name", "city", "total_spaces",
+        *SPACE_STATUSES, "occupancy_rate",
+    ])
+    for row in rows:
+        by_status = row.get("by_status") or {}
+        writer.writerow([
+            row.get("parking_id", ""),
+            row.get("parking_name") or "",
+            row.get("city") or "",
+            row.get("total_spaces", 0),
+            *(by_status.get(status, 0) for status in SPACE_STATUSES),
+            row.get("occupancy_rate", 0),
+        ])
+    return Response(
+        content=buffer.getvalue().encode("utf-8-sig"),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="ocupacion.csv"'},
+    )
+
 
 @router.get("/occupancy", response_model=list[OccupancyReportItem])
 async def occupancy_report(
@@ -30,6 +59,19 @@ async def occupancy_report(
         return await service.occupancy(parking_id=parking_id)
     except ReportError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/occupancy/export", response_class=Response)
+async def occupancy_export(
+    parking_id: str | None = None,
+    service: ReportService = Depends(get_report_service),
+):
+    """Mismo reporte de ocupación que /occupancy, como archivo CSV descargable."""
+    try:
+        rows = await service.occupancy(parking_id=parking_id)
+    except ReportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return _occupancy_csv(rows)
 
 
 @router.get("/revenue", response_model=list[RevenueReportItem])

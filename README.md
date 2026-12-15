@@ -516,6 +516,8 @@ Los reportes requieren rol `manager` o `admin`. MongoDB los calcula con agregaci
 
 `GET /api/v1/reports/occupancy` devuelve, por sede, el total de espacios, la cantidad en cada estado (`available`, `occupied`, `reserved`, `out_of_service`) y `occupancy_rate`: el porcentaje de espacios ocupados sobre los que están en servicio. El parámetro opcional `parking_id` limita el resultado a una sede.
 
+`GET /api/v1/reports/occupancy/export` devuelve ese mismo reporte como archivo CSV descargable (`text/csv`, UTF-8 con BOM para que Excel muestre bien los acentos), con una fila por sede y una columna por estado. Acepta `parking_id`, reutiliza el mismo cálculo y la misma caché de Redis del reporte JSON, y no cambia el comportamiento de los demás endpoints.
+
 `GET /api/v1/reports/revenue?date_from=...&date_to=...` devuelve, por sede y moneda, los ingresos (`revenue`), la cantidad de sesiones completadas y la duración promedio en minutos de las sesiones cuya salida ocurrió en el rango. `date_from` se incluye y `date_to` se excluye; ambas son fechas ISO 8601 y, si no traen zona horaria, se interpretan como UTC. `parking_id` es opcional. El índice `sessions_by_status_exit_date` respalda el filtro por estado y fecha de salida.
 
 `GET /api/v1/reports/occupancy-timeline` devuelve la ocupación por intervalos (`bucket=hour` o `bucket=day`, `hour` por defecto). Sin `start` ni `end`, el rango son las últimas 24 horas hasta el momento de la petición. Cada intervalo, incluidos los que no tienen sesiones (valor 0), indica `active_sessions` (sesiones que se solapan con él) y `occupancy_rate` (0 a 100, sobre los espacios en servicio actuales: total menos `out_of_service`, limitado a 100). El rango admite como máximo 744 intervalos; si se supera, responde `422`.
