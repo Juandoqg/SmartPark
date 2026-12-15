@@ -75,3 +75,36 @@ async def test_entry_and_exit_work_without_cache():
 
     assert session["id"] == "ses1"
     assert completed["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_list_sessions_maps_invalid_parking_id_to_422():
+    from app.services.parkingsessionservice.parking_session_errors import ParkingSessionError
+
+    service, sessions = make_service(cache=None)
+    sessions.find.side_effect = ValueError("Identificador inválido")
+
+    with pytest.raises(ParkingSessionError) as error:
+        await service.list_sessions(USER, parking_id="invalido")
+
+    assert error.value.status_code == 422
+
+
+def test_list_sessions_route_returns_422_on_invalid_parking_id():
+    from fastapi.testclient import TestClient
+
+    from app.auth import get_current_user
+    from app.dependencies import get_parking_session_service
+    from app.main import app
+
+    service, sessions = make_service(cache=None)
+    sessions.find.side_effect = ValueError("Identificador inválido")
+    app.dependency_overrides[get_current_user] = lambda: USER
+    app.dependency_overrides[get_parking_session_service] = lambda: service
+    try:
+        response = TestClient(app).get("/api/v1/sessions?parking_id=no-es-un-id")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Identificador inválido"

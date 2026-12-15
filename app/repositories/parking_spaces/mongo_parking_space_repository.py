@@ -34,7 +34,7 @@ class MongoParkingSpaceRepository(ParkingSpaceRepository):
             result = await cls.collection().insert_one(data)
         except DuplicateKeyError as exc:
             raise RepositoryConflictError("Ya existe un espacio con ese código en la sede") from exc
-        return {"id": str(result.inserted_id), **{**data, "parking_id": str(data["parking_id"])} }
+        return {"id": str(result.inserted_id), **data, "parking_id": str(data["parking_id"])}
 
     @classmethod
     async def find_by_id(cls, space_id: str):

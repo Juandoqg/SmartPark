@@ -32,7 +32,7 @@ class MongoVehicleRepository(VehicleRepository):
             result = await cls.collection().insert_one(data)
         except DuplicateKeyError as exc:
             raise RepositoryConflictError("Ya existe un vehículo con esta placa") from exc
-        return {"id": str(result.inserted_id), **{**data, "user_id": str(data["user_id"])}}
+        return {"id": str(result.inserted_id), **data, "user_id": str(data["user_id"])}
 
     @classmethod
     async def find_by_id(cls, vehicle_id):

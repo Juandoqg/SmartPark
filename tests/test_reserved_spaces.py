@@ -199,3 +199,24 @@ async def test_reservation_no_show_without_resolved_rows_does_not_sync():
     await service.resolve_no_shows()
 
     spaces.sync_reserved.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exit_syncs_reserved_spaces_after_closing_session():
+    cache = AsyncMock()
+    spaces = space_repository(affected=["p1"])
+    vehicles = AsyncMock()
+    tariffs = AsyncMock()
+    sessions = AsyncMock()
+    sessions.find_by_id.return_value = {
+        "id": "ses1", "status": "active", "user_id": "u1", "parking_id": "p1",
+        "entry_at": datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc),
+        "tariff_snapshot": {"hourly_rate": "1000", "billing_increment_minutes": 60},
+    }
+    sessions.close_active.return_value = {"id": "ses1", "status": "completed", "parking_id": "p1"}
+    service = ParkingSessionServiceImpl(spaces, vehicles, tariffs, sessions, cache=cache)
+
+    await service.exit("ses1", USER)
+
+    assert_sync_args(spaces, "p1")
+    assert cache.invalidate_parking_spaces.await_count == 2
