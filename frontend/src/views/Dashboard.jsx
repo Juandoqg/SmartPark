@@ -36,7 +36,7 @@ export default function Dashboard({ user }) {
                 {isManager ? (
                   <Kpi
                     label="Ingresos de hoy"
-                    value={todayRevenue.length ? todayRevenue.map(({ currency, total }) => fmtMoney(total, currency)).join(" · ") : fmtMoney(0)}
+                    value={todayRevenue.length ? todayRevenue.map(({ currency, total }) => fmtMoney(total, currency)).join(" · ") : fmtMoney(0, "COP")}
                     hint="Todas las sedes, por moneda"
                   />
                 ) : null}

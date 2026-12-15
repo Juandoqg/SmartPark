@@ -135,7 +135,7 @@ function ReservationOutcome({ reservation, userId }) {
     const who = reservation.cancelled_by === userId ? "Tú" : "Gestor/Administrador";
     return (
       <Text size="sm">
-        {`Cancelada por: ${who} el ${fmtDate(reservation.cancelled_at)}. Motivo: ${reservation.cancellation_reason ?? "—"}`}
+        {`Cancelada por: ${who} el ${fmtDate(reservation.cancelled_at)} · Motivo: ${reservation.cancellation_reason ?? "—"}`}
       </Text>
     );
   }

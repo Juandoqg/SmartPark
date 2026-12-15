@@ -249,7 +249,7 @@ function PaymentsForm({ session, onPaid }) {
             columns={[
               { key: "created_at", label: "Fecha", render: (p) => fmtDate(p.created_at) },
               { key: "method", label: "Método", render: (p) => PAYMENT_METHODS.find((m) => m.value === p.method)?.label ?? p.method },
-              { key: "amount", label: "Monto", numeric: true, render: (p) => fmtMoney(p.amount) },
+              { key: "amount", label: "Monto", numeric: true, render: (p) => fmtMoney(p.amount, session.tariff_snapshot?.currency) },
               { key: "status", label: "Estado", render: (p) => <StatusBadge value={p.status} labels={PAYMENT_STATUS} colors={PAYMENT_COLORS} /> },
             ]}
             empty="Aún no hay pagos registrados."
