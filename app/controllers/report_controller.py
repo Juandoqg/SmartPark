@@ -6,6 +6,7 @@ from app.auth import require_manager
 from app.dependencies import get_report_service
 from app.schemas.report_schema import (
     OccupancyReportItem,
+    OccupancyTimelineItem,
     ParkingComparisonItem,
     PeakHourReportItem,
     ReservationsReportItem,
@@ -105,5 +106,19 @@ async def users_behaviour_report(
 ):
     try:
         return await service.users_behaviour(start, end, parking_id=parking_id, limit=limit)
+    except ReportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/occupancy-timeline", response_model=list[OccupancyTimelineItem])
+async def occupancy_timeline_report(
+    parking_id: str | None = None,
+    start: datetime | None = Query(default=None, description="Range start (inclusive), ISO 8601; default 24 h before end"),
+    end: datetime | None = Query(default=None, description="Range end (exclusive), ISO 8601; default now"),
+    bucket: str = Query(default="hour", description="Bucket size: hour or day"),
+    service: ReportService = Depends(get_report_service),
+):
+    try:
+        return await service.occupancy_timeline(start, end, parking_id=parking_id, bucket=bucket)
     except ReportError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal
 
 from pydantic import BaseModel
@@ -59,6 +60,12 @@ class UserBehaviourReportItem(BaseModel):
     reservations_count: int
     cancelled_reservations: int
     cancellation_rate: float  # percentage of the user's reservations that were cancelled
+
+
+class OccupancyTimelineItem(BaseModel):
+    bucket_start: datetime  # UTC start of the hour or day bucket
+    active_sessions: int  # sessions overlapping the bucket
+    occupancy_rate: float  # 0-100 over the spaces in service, 2 decimals
 
 
 class ParkingComparisonItem(BaseModel):

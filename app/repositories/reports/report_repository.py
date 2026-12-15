@@ -21,3 +21,6 @@ class ReportRepository(ABC):
     @abstractmethod
     async def users_behaviour(self, start=None, end=None, parking_id=None, limit=20):
         """Per user: sessions, spend, average duration and reservation cancellations, by spend desc."""
+    @abstractmethod
+    async def occupancy_timeline(self, first_bucket_start, bucket_count, bucket, parking_id=None):
+        """Per bucket (hour or day, from first_bucket_start): active sessions and occupancy rate, empty buckets included."""

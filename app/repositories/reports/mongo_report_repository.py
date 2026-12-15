@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from bson import ObjectId
 from bson.decimal128 import Decimal128
 
@@ -5,6 +7,7 @@ from app.database.mongodb import MongoDB
 from app.repositories.reports.report_repository import ReportRepository
 
 SPACE_STATUSES = ("available", "occupied", "reserved", "out_of_service")
+BUCKET_MILLISECONDS = {"hour": 3_600_000, "day": 86_400_000}
 
 # Joins each group with its parking document to expose the name and city.
 PARKING_LOOKUP = [
@@ -105,6 +108,8 @@ class MongoReportRepository(ReportRepository):
             item["revenue"] = item["revenue"].to_decimal()
         if isinstance(item.get("total_spent"), Decimal128):
             item["total_spent"] = item["total_spent"].to_decimal()
+        if isinstance(item.get("bucket_start"), datetime):
+            item["bucket_start"] = item["bucket_start"].replace(tzinfo=timezone.utc)  # Mongo stores UTC, returns naive
         return item
 
     async def peak_hours(self, start=None, end=None, parking_id=None):
@@ -124,6 +129,11 @@ class MongoReportRepository(ReportRepository):
 
     async def parkings_comparison(self, start=None, end=None):
         cursor = await MongoDB.get_database()["parkings"].aggregate(parkings_comparison_pipeline(start, end))
+        return [self._serialize(item) async for item in cursor]
+
+    async def occupancy_timeline(self, first_bucket_start, bucket_count, bucket, parking_id=None):
+        cursor = await MongoDB.get_database()["parkings"].aggregate(
+            occupancy_timeline_pipeline(first_bucket_start, bucket_count, bucket, parking_id=parking_id))
         return [self._serialize(item) async for item in cursor]
 
 
@@ -320,4 +330,39 @@ def parkings_comparison_pipeline(start=None, end=None):
             }},
         }},
         {"$sort": {"revenue": -1, "parking_id": 1}},
+    ]
+
+
+def occupancy_timeline_pipeline(first_bucket_start, bucket_count, bucket, parking_id=None):
+    """Per bucket: sessions overlapping it and occupancy over in-service spaces, summed across parkings."""
+    size = BUCKET_MILLISECONDS[bucket]
+    return [
+        *([{"$match": {"_id": _id(parking_id)}}] if parking_id else []),
+        {"$lookup": {"from": "parking_spaces", "let": {"parking_id": "$_id"}, "pipeline": [
+            {"$match": {"$expr": {"$and": [{"$eq": ["$parking_id", "$$parking_id"]}, {"$ne": ["$status", "out_of_service"]}]}}},
+            {"$count": "total"},
+        ], "as": "spaces"}},
+        {"$project": {
+            "in_service": {"$ifNull": [{"$arrayElemAt": ["$spaces.total", 0]}, 0]},
+            "bucket_index": {"$range": [0, bucket_count]},
+        }},
+        {"$unwind": "$bucket_index"},
+        {"$project": {"in_service": 1, "bucket_start": {"$add": [first_bucket_start, {"$multiply": ["$bucket_index", size]}]}}},
+        {"$addFields": {"bucket_end": {"$add": ["$bucket_start", size]}}},
+        {"$lookup": {"from": "parking_sessions", "let": {"parking_id": "$_id", "bucket_start": "$bucket_start", "bucket_end": "$bucket_end"}, "pipeline": [
+            {"$match": {"$expr": {"$and": [
+                {"$eq": ["$parking_id", "$$parking_id"]},
+                {"$lt": ["$entry_at", "$$bucket_end"]},
+                {"$or": [{"$eq": [{"$ifNull": ["$exit_at", None]}, None]}, {"$gt": ["$exit_at", "$$bucket_start"]}]},
+            ]}}},
+            {"$count": "total"},
+        ], "as": "sessions"}},
+        {"$project": {"bucket_start": 1, "in_service": 1, "active_sessions": {"$ifNull": [{"$arrayElemAt": ["$sessions.total", 0]}, 0]}}},
+        {"$group": {"_id": "$bucket_start", "active_sessions": {"$sum": "$active_sessions"}, "in_service": {"$sum": "$in_service"}}},
+        {"$project": {"_id": 0, "bucket_start": "$_id", "active_sessions": 1, "occupancy_rate": {"$cond": [
+            {"$gt": ["$in_service", 0]},
+            {"$round": [{"$min": [100, {"$multiply": [{"$divide": ["$active_sessions", "$in_service"]}, 100]}]}, 2]},
+            0,
+        ]}}},
+        {"$sort": {"bucket_start": 1}},
     ]

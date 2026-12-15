@@ -1,9 +1,11 @@
 import json
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 
 from app.config.settings import settings
 from app.services.reportservice.report_errors import ReportError
 from app.services.reportservice.report_service import ReportService
+
+MAX_TIMELINE_BUCKETS = 744
 
 
 def _as_utc(value):
@@ -105,4 +107,24 @@ class ReportServiceImpl(ReportService):
         return await self._run(
             "users_behaviour", {"start": start, "end": end, "parking_id": parking_id, "limit": limit},
             lambda: repository.users_behaviour(start, end, parking_id=parking_id, limit=limit),
+        )
+
+    async def occupancy_timeline(self, start=None, end=None, parking_id=None, bucket="hour"):
+        repository = self._repository()
+        if bucket not in ("hour", "day"):
+            raise ReportError("El intervalo debe ser hour o day", 422)
+        end = _as_utc(end) if end is not None else datetime.now(timezone.utc)
+        start = _as_utc(start) if start is not None else end - timedelta(hours=24)
+        if start >= end:
+            raise ReportError("La fecha inicial debe ser anterior a la fecha final", 422)
+        size = timedelta(hours=1) if bucket == "hour" else timedelta(days=1)
+        first = start.replace(minute=0, second=0, microsecond=0)
+        if bucket == "day":
+            first = first.replace(hour=0)
+        bucket_count = -(-(end - first) // size)  # ceiling: buckets from first until end
+        if bucket_count > MAX_TIMELINE_BUCKETS:
+            raise ReportError(f"El rango supera {MAX_TIMELINE_BUCKETS} intervalos; reduzca el rango", 422)
+        return await self._run(
+            "occupancy_timeline", {"start": start, "end": end, "parking_id": parking_id, "bucket": bucket},
+            lambda: repository.occupancy_timeline(first, bucket_count, bucket, parking_id=parking_id),
         )

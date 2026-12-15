@@ -1,7 +1,8 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
+from bson import ObjectId
 
 from app.config.settings import settings
 from app.services.reportservice.report_errors import ReportError
@@ -432,3 +433,181 @@ async def test_users_behaviour_repository_serializes_ids_and_decimal_spend(monke
     assert result[0]["user_id"] == str(user_id)
     assert result[0]["total_spent"] == Decimal("15000.50")
     assert result[0]["cancellation_rate"] == 0
+
+
+TIMELINE_PARKING_ID = "6571f0c2a1b2c3d4e5f60718"
+
+
+@pytest.mark.asyncio
+async def test_occupancy_timeline_defaults_to_last_24_hours_by_hour():
+    repository = AsyncMock()
+    repository.occupancy_timeline.return_value = []
+    service = ReportServiceImpl(repository)
+
+    before = datetime.now(timezone.utc)
+    await service.occupancy_timeline()
+    after = datetime.now(timezone.utc)
+
+    first, count, bucket = repository.occupancy_timeline.await_args.args
+    assert bucket == "hour"
+    assert before - timedelta(hours=25) < first <= after - timedelta(hours=24)
+    assert count in (24, 25)
+    assert repository.occupancy_timeline.await_args.kwargs == {"parking_id": None}
+
+
+@pytest.mark.asyncio
+async def test_occupancy_timeline_floors_start_to_bucket_and_counts_buckets_to_end():
+    repository = AsyncMock()
+    repository.occupancy_timeline.return_value = []
+    service = ReportServiceImpl(repository)
+
+    await service.occupancy_timeline(datetime(2026, 11, 1, 8, 30), datetime(2026, 11, 1, 11, 10),
+                                     parking_id="abc", bucket="hour")
+
+    assert repository.occupancy_timeline.await_args.args == (datetime(2026, 11, 1, 8, tzinfo=timezone.utc), 4, "hour")
+    assert repository.occupancy_timeline.await_args.kwargs == {"parking_id": "abc"}
+
+
+@pytest.mark.asyncio
+async def test_occupancy_timeline_day_bucket_floors_to_midnight():
+    repository = AsyncMock()
+    repository.occupancy_timeline.return_value = []
+    service = ReportServiceImpl(repository)
+
+    await service.occupancy_timeline(datetime(2026, 11, 1, 8), datetime(2026, 11, 3, 1), bucket="day")
+
+    assert repository.occupancy_timeline.await_args.args == (datetime(2026, 11, 1, tzinfo=timezone.utc), 3, "day")
+
+
+@pytest.mark.asyncio
+async def test_occupancy_timeline_rejects_unknown_bucket():
+    repository = AsyncMock()
+    service = ReportServiceImpl(repository)
+
+    with pytest.raises(ReportError) as error:
+        await service.occupancy_timeline(DATE_FROM, DATE_TO, bucket="week")
+
+    assert error.value.status_code == 422
+    repository.occupancy_timeline.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_occupancy_timeline_rejects_more_than_744_buckets():
+    repository = AsyncMock()
+    service = ReportServiceImpl(repository)
+
+    with pytest.raises(ReportError) as error:
+        await service.occupancy_timeline(DATE_FROM, DATE_FROM + timedelta(hours=745), bucket="hour")
+    with pytest.raises(ReportError) as day_error:
+        await service.occupancy_timeline(DATE_FROM, DATE_FROM + timedelta(days=745), bucket="day")
+
+    assert error.value.status_code == 422
+    assert day_error.value.status_code == 422
+    repository.occupancy_timeline.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_occupancy_timeline_accepts_exactly_744_buckets():
+    repository = AsyncMock()
+    repository.occupancy_timeline.return_value = []
+    service = ReportServiceImpl(repository)
+
+    await service.occupancy_timeline(DATE_FROM, DATE_FROM + timedelta(hours=744), bucket="hour")
+
+    assert repository.occupancy_timeline.await_args.args[1] == 744
+
+
+@pytest.mark.asyncio
+async def test_occupancy_timeline_rejects_start_not_before_end():
+    repository = AsyncMock()
+    service = ReportServiceImpl(repository)
+
+    with pytest.raises(ReportError) as error:
+        await service.occupancy_timeline(DATE_TO, DATE_FROM)
+
+    assert error.value.status_code == 422
+    repository.occupancy_timeline.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_occupancy_timeline_cache_hit_skips_repository():
+    repository = AsyncMock()
+    cache = AsyncMock()
+    cache.get_json.return_value = [{"bucket_start": "2026-11-01T08:00:00+00:00", "active_sessions": 2}]
+    service = ReportServiceImpl(repository, cache=cache)
+
+    result = await service.occupancy_timeline(DATE_FROM, DATE_FROM + timedelta(hours=3), parking_id="abc")
+
+    assert result == [{"bucket_start": "2026-11-01T08:00:00+00:00", "active_sessions": 2}]
+    repository.occupancy_timeline.assert_not_awaited()
+    cache.set_json.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_occupancy_timeline_cache_miss_stores_with_key_and_report_ttl():
+    repository = AsyncMock()
+    repository.occupancy_timeline.return_value = [{"bucket_start": DATE_FROM, "active_sessions": 1}]
+    cache = AsyncMock()
+    cache.get_json.return_value = None
+    service = ReportServiceImpl(repository, cache=cache)
+
+    await service.occupancy_timeline(DATE_FROM, DATE_FROM + timedelta(hours=2), parking_id="abc", bucket="hour")
+
+    expected_key = (
+        'smartpark:report:occupancy_timeline:{"bucket":"hour","end":"2026-11-01T02:00:00+00:00",'
+        '"parking_id":"abc","start":"2026-11-01T00:00:00+00:00"}'
+    )
+    cache.get_json.assert_awaited_once_with(expected_key)
+    cache.set_json.assert_awaited_once_with(
+        expected_key,
+        [{"bucket_start": "2026-11-01 00:00:00+00:00", "active_sessions": 1}],
+        ttl_seconds=settings.REDIS_REPORT_TTL_SECONDS,
+    )
+
+
+def test_occupancy_timeline_pipeline_generates_buckets_joins_spaces_and_sessions():
+    from app.repositories.reports.mongo_report_repository import occupancy_timeline_pipeline
+
+    pipeline = occupancy_timeline_pipeline(DATE_FROM, 24, "hour", parking_id=TIMELINE_PARKING_ID)
+
+    assert pipeline[0] == {"$match": {"_id": ObjectId(TIMELINE_PARKING_ID)}}
+    lookups = [stage["$lookup"]["from"] for stage in pipeline if "$lookup" in stage]
+    assert lookups == ["parking_spaces", "parking_sessions"]
+    text = str(pipeline)
+    assert "$range" in text
+    assert "out_of_service" in text
+    assert "$$bucket_end" in text
+    assert "$group" in _stage_names(pipeline)
+    assert pipeline[-1] == {"$sort": {"bucket_start": 1}}
+
+
+def test_occupancy_timeline_pipeline_without_parking_has_no_parking_filter():
+    from app.repositories.reports.mongo_report_repository import occupancy_timeline_pipeline
+
+    pipeline = occupancy_timeline_pipeline(DATE_FROM, 24, "day")
+
+    assert not any("$match" in stage and "_id" in stage["$match"] for stage in pipeline)
+
+
+@pytest.mark.asyncio
+async def test_occupancy_timeline_repository_serializes_buckets_as_utc(monkeypatch):
+    from app.repositories.reports import mongo_report_repository as module
+
+    rows = [{"bucket_start": datetime(2026, 11, 1, 8), "active_sessions": 3, "occupancy_rate": 75.0}]
+
+    class Cursor:
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            for row in rows:
+                yield dict(row)
+
+    collection = AsyncMock()
+    collection.aggregate.return_value = Cursor()
+    monkeypatch.setattr(module.MongoDB, "get_database", lambda: {"parkings": collection})
+
+    result = await module.MongoReportRepository().occupancy_timeline(datetime(2026, 11, 1, 8), 1, "hour")
+
+    assert result == [{"bucket_start": datetime(2026, 11, 1, 8, tzinfo=timezone.utc),
+                       "active_sessions": 3, "occupancy_rate": 75.0}]
