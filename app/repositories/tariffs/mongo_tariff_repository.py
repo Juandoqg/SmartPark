@@ -1,6 +1,5 @@
 from bson import ObjectId
 from bson.decimal128 import Decimal128
-from decimal import Decimal
 from app.database.mongodb import MongoDB
 from app.repositories.tariffs.tariff_repository import TariffRepository
 

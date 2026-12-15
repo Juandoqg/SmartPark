@@ -43,4 +43,7 @@ async def list_sessions(
     service: ParkingSessionService = Depends(get_parking_session_service),
     user=Depends(get_current_user),
 ):
-    return await service.list_sessions(user, parking_id=parking_id, status=session_status)
+    try:
+        return await service.list_sessions(user, parking_id=parking_id, status=session_status)
+    except ParkingSessionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

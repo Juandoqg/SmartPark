@@ -196,13 +196,15 @@ class PostgresDB:
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     CHECK ((status='active' AND exit_at IS NULL AND total_amount IS NULL)
                         OR (status='completed' AND exit_at IS NOT NULL AND total_amount IS NOT NULL)),
-                    UNIQUE (user_id, idempotency_key)
+                    UNIQUE (created_by, idempotency_key)
                 )
             """)
             # Idempotent upgrade for parking_sessions tables created before created_by existed.
             await connection.execute("ALTER TABLE parking_sessions ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES users(id) ON DELETE RESTRICT")
             await connection.execute("UPDATE parking_sessions SET created_by=user_id WHERE created_by IS NULL")
             await connection.execute("ALTER TABLE parking_sessions ALTER COLUMN created_by SET NOT NULL")
+            await connection.execute("ALTER TABLE parking_sessions DROP CONSTRAINT IF EXISTS parking_sessions_user_id_idempotency_key_key")
+            await connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS unique_session_idempotency ON parking_sessions(created_by, idempotency_key)")
             await connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_active_session_per_space ON parking_sessions(space_id) WHERE status='active'")
             await connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_active_session_per_vehicle ON parking_sessions(vehicle_id) WHERE status='active'")
             await connection.execute("CREATE INDEX IF NOT EXISTS sessions_by_parking_entry_date ON parking_sessions(parking_id, entry_at DESC)")

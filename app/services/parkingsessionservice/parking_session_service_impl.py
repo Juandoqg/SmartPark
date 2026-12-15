@@ -152,12 +152,16 @@ class ParkingSessionServiceImpl(ParkingSessionService):
         if self.cache:
             await self.cache.invalidate_parking_spaces(session["parking_id"])
             await self.cache.untrack(ALERT_SESSIONS_ZSET, session_id)
+        await sync_reserved_spaces(self.space_repository, self.cache, session["parking_id"])
         await record_event(self.event_repository, "session.exit", session["parking_id"], session_id, user["id"],
                            {"duration_minutes": duration_minutes, "total_amount": str(total)})
         return completed
 
     async def list_sessions(self, user, parking_id=None, status=None):
         is_manager = user.get("role") in {"manager", "admin"}
-        return await self.session_repository.find(
-            user_id=None if is_manager else user["id"], parking_id=parking_id, status=status,
-        )
+        try:
+            return await self.session_repository.find(
+                user_id=None if is_manager else user["id"], parking_id=parking_id, status=status,
+            )
+        except (ValueError, TypeError) as exc:
+            raise ParkingSessionError("Identificador inválido", 422) from exc
