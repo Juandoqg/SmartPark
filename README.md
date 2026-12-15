@@ -426,7 +426,7 @@ En `.env`, configurar `REDIS_ENABLED=true` para activar la integración o `false
 | Uso | Clave | TTL | Sin Redis |
 |---|---|---|---|
 | Disponibilidad por sede y tipo | `smartpark:availability:{parking_id}:{vehicle_type}` (`all` si no se filtra) | `REDIS_AVAILABILITY_TTL_SECONDS` | Consulta directa a la base de datos |
-| Lock por espacio al reservar | `smartpark:space-lock:{space_id}` | 15 s | Sin lock; solo aplica la validación de solapamiento en la base |
+| Lock por espacio al reservar | `smartpark:space-lock:{space_id}` | 15 s | La base impide el cruce por sí sola: MongoDB con un lock por espacio en `space_locks` y PostgreSQL con `pg_advisory_xact_lock` |
 | Idempotencia de pagos | `smartpark:idempotency:payment:{idempotency_key}` | `REDIS_IDEMPOTENCY_TTL_SECONDS` (86400 por defecto) | Índices únicos de MongoDB |
 | Alertas | ZSET `smartpark:alerts:reservations` (score = fecha límite de confirmación) y `smartpark:alerts:sessions` (score = entrada) | Sin TTL; los miembros se quitan al confirmar, cancelar, marcar como no usada, completar (al ingresar con la reserva) o salir | Consulta equivalente en MongoDB, también si el ZSET está vacío |
 | Caché de reportes | `smartpark:report:{nombre}:{parámetros JSON}` | `REDIS_REPORT_TTL_SECONDS` (60 por defecto) | El reporte se calcula en cada petición |
@@ -638,6 +638,7 @@ La comparación de tiempos entre PostgreSQL, MongoDB sin Redis y MongoDB con Red
 | `parking_events` | `(parking_id, created_at desc)` (`events_by_parking_created`) y `(type, created_at desc)` (`events_by_type_created`) |
 | `reservations` | `(status, starts_at)` (`reservations_by_status_start`) y `(parking_id, created_at desc)` (`reservations_by_parking_created`) |
 | `parking_sessions` | `(status, entry_at)`, `(parking_id, entry_at desc)` y `(user_id, entry_at desc)` |
+| `space_locks` | TTL sobre `expires_at` (`expire_space_locks`). Su `_id` es el espacio: solo una operación a la vez revisa el cruce de horarios e inserta la reserva. El lock vence a los 15 s si el proceso falla |
 
 ## ⚠️ Limitaciones conocidas
 
