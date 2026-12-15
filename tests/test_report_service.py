@@ -611,3 +611,14 @@ async def test_occupancy_timeline_repository_serializes_buckets_as_utc(monkeypat
 
     assert result == [{"bucket_start": datetime(2026, 11, 1, 8, tzinfo=timezone.utc),
                        "active_sessions": 3, "occupancy_rate": 75.0}]
+
+
+@pytest.mark.asyncio
+async def test_postgres_report_repository_serves_sql_reports_and_501_for_mongo_only_ones():
+    from app.repositories.reports.postgres_report_repository import PostgresReportRepository
+
+    service = ReportServiceImpl(PostgresReportRepository())  # must be instantiable (Postgres backend startup)
+
+    with pytest.raises(ReportError) as error:
+        await service.peak_hours()
+    assert error.value.status_code == 501

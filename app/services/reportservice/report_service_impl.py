@@ -49,6 +49,8 @@ class ReportServiceImpl(ReportService):
             return payload
         except ValueError as exc:
             raise ReportError(str(exc), 422) from exc
+        except NotImplementedError as exc:
+            raise ReportError("Este reporte solo está disponible con el backend MongoDB", 501) from exc
 
     async def occupancy(self, parking_id=None):
         repository = self._repository()

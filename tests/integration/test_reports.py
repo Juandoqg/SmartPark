@@ -25,13 +25,23 @@ def _stay(api, owner, parking, space_id, vehicle, *, age_minutes=None):
     return session
 
 
-def test_reports_are_mongodb_only(api, backend, staff):
+def test_postgres_serves_occupancy_and_revenue_and_501_for_mongo_only_reports(api, backend, staff):
     if backend == "mongodb":
         pytest.skip("covered by the MongoDB report tests below")
+    parking = create_parking(api, staff, spaces=3)
+    owner = create_user(api)
+    first, second = (create_vehicle(api, owner) for _ in range(2))
+    done = ok(enter(api, owner["token"], parking, parking.spaces[0], first), 201).json()
+    ok(enter(api, owner["token"], parking, parking.spaces[1], second), 201)
+    closed = ok(exit_session(api, owner["token"], done["id"])).json()
+
+    occupancy = ok(_report(api, staff, "occupancy", parking_id=parking.id)).json()
+    assert [(row["total_spaces"], row["by_status"]["occupied"], row["occupancy_rate"]) for row in occupancy] == [(3, 1, 33.33)]
     now = utc_now()
-    params = {"date_from": (now - timedelta(days=1)).isoformat(), "date_to": now.isoformat()}
-    assert _report(api, staff, "occupancy").status_code == 501
-    assert _report(api, staff, "revenue", **params).status_code == 501
+    params = {"date_from": (now - timedelta(days=1)).isoformat(), "date_to": (now + timedelta(minutes=1)).isoformat()}
+    revenue = ok(_report(api, staff, "revenue", parking_id=parking.id, **params)).json()
+    assert [(row["completed_sessions"], float(row["revenue"])) for row in revenue] == [(1, float(closed["total_amount"]))]
+
     assert _report(api, staff, "peak-hours").status_code == 501
     assert _report(api, staff, "sessions").status_code == 501
     assert _report(api, staff, "users").status_code == 501

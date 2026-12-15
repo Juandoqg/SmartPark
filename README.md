@@ -362,7 +362,7 @@ Proyecto académico desarrollado por:
 
 ## Comparación de MongoDB y PostgreSQL
 
-La persistencia se puede elegir al iniciar con `DATABASE_BACKEND`. Usuarios, vehículos, sedes, espacios, tarifas, reservas y sesiones funcionan con MongoDB y PostgreSQL. Pagos, alertas, eventos y reportes solo están disponibles con MongoDB y responden `501` con PostgreSQL. Los servicios usan contratos de repositorio compartidos; cada base implementa su propio adaptador.
+La persistencia se puede elegir al iniciar con `DATABASE_BACKEND`. Usuarios, vehículos, sedes, espacios, tarifas, reservas y sesiones funcionan con MongoDB y PostgreSQL. Pagos, alertas, eventos y los reportes distintos de `occupancy` y `revenue` solo están disponibles con MongoDB y responden `501` con PostgreSQL. Los servicios usan contratos de repositorio compartidos; cada base implementa su propio adaptador.
 
 Con Docker Compose, MongoDB sigue siendo la opción inicial y PostgreSQL no se levanta por defecto (perfil `postgres`). Para probar PostgreSQL, activa el perfil e inicia con la variable de entorno:
 
@@ -510,7 +510,7 @@ MongoDB y PostgreSQL conservan los datos persistentes mediante repositorios espe
 
 ### Reportes
 
-Los reportes se calculan con agregaciones de MongoDB (`$match`, `$group`, `$lookup`, `$unionWith`, `$project`, `$sort`) y requieren rol `manager` o `admin`. Solo están disponibles con `DATABASE_BACKEND=mongodb`; con PostgreSQL responden `501`.
+Los reportes requieren rol `manager` o `admin`. MongoDB los calcula con agregaciones (`$match`, `$group`, `$lookup`, `$unionWith`, `$project`, `$sort`). Con PostgreSQL, `occupancy` y `revenue` se calculan con consultas SQL agrupadas y devuelven la misma estructura; el resto de reportes solo está disponible con MongoDB y responde `501`.
 
 `GET /api/v1/reports/occupancy` devuelve, por sede, el total de espacios, la cantidad en cada estado (`available`, `occupied`, `reserved`, `out_of_service`) y `occupancy_rate`: el porcentaje de espacios ocupados sobre los que están en servicio. El parámetro opcional `parking_id` limita el resultado a una sede.
 
