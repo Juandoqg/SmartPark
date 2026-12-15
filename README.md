@@ -230,13 +230,13 @@ El backend exige teléfono y almacena la contraseña como hash Argon2; nunca la 
 
 - `POST /api/v1/auth/login`: recibe `username` (el correo) y `password` como formulario `application/x-www-form-urlencoded`; responde con JWT Bearer.
 - `GET /api/v1/auth/me`: retorna el usuario autenticado y su rol.
-- Los roles disponibles son `user`, `manager` y `admin`. Un administrador puede asignar `manager` mediante `PATCH /api/v1/users/{user_id}` con `{"role":"manager"}`.
+- Los roles disponibles son `user`, `manager` y `admin`. Un administrador puede asignar `manager` mediante `PUT /api/v1/users/{user_id}` con `{"role":"manager"}`.
 - El helper `require_manager` autoriza `manager` y `admin`; protege los reportes, las alertas y los eventos.
 - El registro y login son públicos. Las consultas operativas requieren token; la gestión de usuarios, sedes y espacios requiere rol `admin`. Cada usuario gestiona sus propios vehículos (crear, listar con `GET /api/v1/vehicles/user/{su_id}`, consultar, actualizar y eliminar); intentar operar sobre vehículos de otro usuario o transferirlos devuelve 403. `admin` gestiona todos y es el único que puede listar todos con `GET /api/v1/vehicles`.
 
 Configura `JWT_SECRET_KEY` con un valor aleatorio de al menos 32 caracteres y define `ADMIN_EMAIL` en `.env`. Puedes generar la clave con `python -c "import secrets; print(secrets.token_hex(32))"`. Los tokens usan algoritmo HS256 y vencen según `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`.
 
-El primer administrador se crea registrando el correo definido en `ADMIN_EMAIL` (por ejemplo, `admin@gmail.com`; evita dominios reservados como `.local`). Si ese usuario ya existía antes de esta función, el arranque le asigna el rol `admin`, pero un administrador debe establecerle una contraseña en la base de datos antes del primer inicio de sesión. Para asignar el rol `manager`, inicia sesión como administrador y actualiza el usuario con `PATCH /api/v1/users/{user_id}`. Las cuentas existentes sin `password_hash` no podrán iniciar sesión hasta que se les asigne una contraseña.
+El primer administrador se crea registrando el correo definido en `ADMIN_EMAIL` (por ejemplo, `admin@gmail.com`; evita dominios reservados como `.local`). Si ese usuario ya existía antes de esta función, el arranque le asigna el rol `admin`, pero un administrador debe establecerle una contraseña en la base de datos antes del primer inicio de sesión. Para asignar el rol `manager`, inicia sesión como administrador y actualiza el usuario con `PUT /api/v1/users/{user_id}`. Las cuentas existentes sin `password_hash` no podrán iniciar sesión hasta que se les asigne una contraseña.
 
 La contraseña no se cifra para poder recuperarla: se almacena como hash Argon2 con sal. El JWT contiene los claims `sub`, `role`, `email`, `phone`, `iat` y `exp`. La clave JWT se mantiene en `.env` y no se guarda en MongoDB ni PostgreSQL. Las cuentas antiguas sin teléfono deben ser actualizadas por un administrador antes de iniciar sesión.
 
@@ -592,14 +592,14 @@ cd frontend
 npm run build
 ```
 
-El build genera `frontend/dist`. FastAPI sirve esa carpeta en `http://localhost:8000/app` solo si existe al iniciar la aplicación. Con Docker, el `Dockerfile` construye el frontend automáticamente en una etapa de Node.
+El build genera `frontend/dist`. FastAPI sirve esa carpeta en `http://localhost:8000/app` solo si existe al iniciar la aplicación (ejecución local sin Docker). Con Docker Compose, el servicio `frontend` (`docker/frontend.Dockerfile` + nginx) construye la interfaz y la sirve en `http://localhost:5173/app/`; la imagen del backend ya no incluye el frontend.
 
 ## 🎭 Simulador de entradas y salidas
 
 `scripts/simulator.py` genera entradas, salidas y, opcionalmente, reservas y pagos a través de la API HTTP, para demos y datos de prueba.
 
 ```bash
-python scripts/simulator.py --base-url http://localhost:8000 --email <admin> --password <clave> --rate 2 --duration 30 --pay
+python scripts/simulator.py --base-url http://localhost:8000 --email <admin> --password <clave> --setup --rate 2 --duration 30 --pay
 ```
 
 | Opción | Descripción |
