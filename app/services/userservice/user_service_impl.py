@@ -1,8 +1,5 @@
 from datetime import datetime, timezone
 from starlette.concurrency import run_in_threadpool
-from pymongo.errors import DuplicateKeyError
-from app.repositories.users.mongo_user_repository import MongoUserRepository
-from app.repositories.vehicles.mongo_vehicle_repository import MongoVehicleRepository
 from app.repositories.ports import RepositoryConflictError
 from app.schemas.user_schema import UserCreate, UserUpdate
 from app.services.userservice.user_service import UserService
@@ -12,9 +9,9 @@ from app.services.userservice.user_errors import UserAlreadyExistsError, UserHas
 
 
 class UserServiceImpl(UserService):
-    def __init__(self, user_repository=None, vehicle_repository=None):
-        self.user_repository = user_repository or MongoUserRepository()
-        self.vehicle_repository = vehicle_repository or MongoVehicleRepository()
+    def __init__(self, user_repository, vehicle_repository):
+        self.user_repository = user_repository
+        self.vehicle_repository = vehicle_repository
 
     async def create(self, user: UserCreate):
         data = user.model_dump()
@@ -24,7 +21,7 @@ class UserServiceImpl(UserService):
         data["created_at"] = datetime.now(timezone.utc)
         try:
             return await self.user_repository.create(data)
-        except (DuplicateKeyError, RepositoryConflictError) as exc:
+        except RepositoryConflictError as exc:
             raise UserAlreadyExistsError("Ya existe un usuario con este correo") from exc
 
     async def find_all(self):
@@ -52,7 +49,7 @@ class UserServiceImpl(UserService):
             changes["password_hash"] = await run_in_threadpool(hash_password, password)
         try:
             return await self.user_repository.update(user_id, changes)
-        except (DuplicateKeyError, RepositoryConflictError) as exc:
+        except RepositoryConflictError as exc:
             raise UserAlreadyExistsError("Ya existe un usuario con este correo") from exc
 
     async def delete(self, user_id: str):

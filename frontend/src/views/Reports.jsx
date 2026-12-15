@@ -101,8 +101,8 @@ function ReportsBody({ parkings }) {
               { key: "pending", label: "Pendientes", numeric: true },
               { key: "confirmed", label: "Confirmadas", numeric: true },
               { key: "cancelled", label: "Canceladas", numeric: true },
-              { key: "expired", label: "Vencidas", numeric: true },
-              { key: "completed", label: "Completadas", numeric: true },
+              { key: "no_show", label: "No usadas", numeric: true },
+              { key: "completed", label: "Usadas", numeric: true },
             ]}
           />
         </Tabs.Panel>
@@ -114,7 +114,8 @@ function ReportsBody({ parkings }) {
             columns={[
               { key: "user_name", label: "Usuario", render: (r) => r.user_name ?? "Sin nombre" },
               { key: "sessions_count", label: "Sesiones", numeric: true },
-              { key: "total_spent", label: "Gasto total", numeric: true, render: (r) => fmtMoney(r.total_spent) },
+              { key: "total_spent", label: "Gasto total", numeric: true, render: (r) => fmtMoney(r.total_spent, r.currency) },
+              { key: "currency", label: "Moneda" },
               { key: "avg_duration_minutes", label: "Duración media (min)", numeric: true, render: (r) => fmtNumber(r.avg_duration_minutes, 1) },
               { key: "reservations_count", label: "Reservas", numeric: true },
               { key: "cancelled_reservations", label: "Canceladas", numeric: true },
@@ -185,29 +186,54 @@ function OccupancyTab({ filters }) {
 function RevenueTab({ filters }) {
   return (
     <Fetched path="/reports/revenue" query={{ date_from: toIso(filters.start), date_to: toIso(filters.end), parking_id: filters.parking_id }}>
-      {(rows) => (
-        <Stack gap="lg">
-          <Panel title="Ingresos por parqueadero">
-            {rows.length ? (
-              <ParkingBars rows={rows} dataKey="revenue" label="ingresos" formatValue={(v) => fmtMoney(v, rows[0].currency ?? "COP")} />
-            ) : null}
-          </Panel>
-          <Panel>
-            <DataTable
-              rows={rows}
-              columns={[
-                { key: "parking_name", label: "Parqueadero", render: (r) => r.parking_name ?? "Sin nombre" },
-                { key: "revenue", label: "Ingresos", numeric: true, render: (r) => fmtMoney(r.revenue, r.currency ?? "COP") },
-                { key: "completed_sessions", label: "Sesiones completadas", numeric: true },
-                { key: "average_duration_minutes", label: "Duración media (min)", numeric: true, render: (r) => fmtNumber(r.average_duration_minutes, 1) },
-              ]}
-              empty="Sin ingresos en este rango."
-            />
-          </Panel>
-        </Stack>
-      )}
+      {(rows) => <RevenueContent rows={rows} />}
     </Fetched>
   );
+}
+
+// The chart plots one currency at a time; amounts in different currencies are never summed.
+function RevenueContent({ rows }) {
+  const currencies = uniqueCurrencies(rows);
+  const [chosen, setChosen] = useState(currencies[0]);
+  const currency = currencies.includes(chosen) ? chosen : currencies[0];
+  const chartRows = rows.filter((r) => r.currency === currency);
+
+  return (
+    <Stack gap="lg">
+      {currencies.length > 1 ? (
+        <Select
+          label="Moneda del gráfico"
+          data={currencies.map((c) => ({ value: c, label: c }))}
+          value={currency}
+          onChange={(value) => setChosen(value ?? currency)}
+          allowDeselect={false}
+          w={200}
+        />
+      ) : null}
+      <Panel title="Ingresos por parqueadero" description={currency ? `Montos en ${currency}` : undefined}>
+        {chartRows.length ? (
+          <ParkingBars rows={chartRows} dataKey="revenue" label="ingresos" formatValue={(v) => fmtMoney(v, currency)} />
+        ) : null}
+      </Panel>
+      <Panel>
+        <DataTable
+          rows={rows}
+          columns={[
+            { key: "parking_name", label: "Parqueadero", render: (r) => r.parking_name ?? "Sin nombre" },
+            { key: "revenue", label: "Ingresos", numeric: true, render: (r) => fmtMoney(r.revenue, r.currency) },
+            { key: "currency", label: "Moneda" },
+            { key: "completed_sessions", label: "Sesiones completadas", numeric: true },
+            { key: "average_duration_minutes", label: "Duración media (min)", numeric: true, render: (r) => fmtNumber(r.average_duration_minutes, 1) },
+          ]}
+          empty="Sin ingresos en este rango."
+        />
+      </Panel>
+    </Stack>
+  );
+}
+
+function uniqueCurrencies(rows) {
+  return [...new Set(rows.map((r) => r.currency).filter(Boolean))];
 }
 
 function PeakTab({ filters }) {
@@ -250,7 +276,16 @@ function ComparisonTab({ filters }) {
       {(rows) => (
         <Stack gap="lg">
           <Panel title="Ocupación actual por sede">
-            {rows.length ? <ParkingBars rows={rows} dataKey="occupancy_rate" label="ocupación (%)" formatValue={(v) => `${v} %`} yMax={100} /> : null}
+            {rows.length ? (
+              // A parking has one row per currency; the occupancy bar needs one per parking.
+              <ParkingBars
+                rows={[...new Map(rows.map((r) => [r.parking_id, r])).values()]}
+                dataKey="occupancy_rate"
+                label="ocupación (%)"
+                formatValue={(v) => `${v} %`}
+                yMax={100}
+              />
+            ) : null}
           </Panel>
           <Panel>
             <DataTable
@@ -258,7 +293,8 @@ function ComparisonTab({ filters }) {
               columns={[
                 { key: "parking_name", label: "Parqueadero", render: (r) => r.parking_name ?? "Sin nombre" },
                 { key: "city", label: "Ciudad", render: (r) => r.city ?? "—" },
-                { key: "revenue", label: "Ingresos", numeric: true, render: (r) => fmtMoney(r.revenue, r.currency ?? "COP") },
+                { key: "revenue", label: "Ingresos", numeric: true, render: (r) => fmtMoney(r.revenue, r.currency) },
+                { key: "currency", label: "Moneda" },
                 { key: "sessions_count", label: "Sesiones", numeric: true },
                 { key: "occupancy_rate", label: "Ocupación", numeric: true, render: (r) => fmtPercent(r.occupancy_rate) },
               ]}

@@ -51,16 +51,20 @@ def get_tariff_service(request: Request) -> TariffService:
     return TariffServiceImpl(backend.parking_repository, backend.tariff_repository)
 
 
-def get_reservation_service(request: Request) -> ReservationService:
-    backend = request.app.state.backend
+def build_reservation_service(backend, cache) -> ReservationService:
+    """Shared by the request dependency and the background no-show sweeper."""
     return ReservationServiceImpl(
         backend.parking_space_repository,
         backend.vehicle_repository,
         backend.tariff_repository,
         backend.reservation_repository,
-        cache=request.app.state.redis_cache,
+        cache=cache,
         event_repository=backend.event_repository,
     )
+
+
+def get_reservation_service(request: Request) -> ReservationService:
+    return build_reservation_service(request.app.state.backend, request.app.state.redis_cache)
 
 
 def get_parking_session_service(request: Request) -> ParkingSessionService:

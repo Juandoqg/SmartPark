@@ -66,6 +66,14 @@ class RedisCache:
         except Exception:
             logger.exception("Redis reservation lock release failed for space %s", space_id)
 
+    async def acquire_lock(self, key: str, ttl_seconds: int) -> bool:
+        """SET NX EX for background jobs: True only for the caller that claims the lock; False on Redis errors."""
+        try:
+            return bool(await self.client.set(key, "1", ex=ttl_seconds, nx=True))
+        except Exception:
+            logger.exception("Redis lock failed for %s", key)
+            return False
+
     async def acquire_idempotency_key(self, key: str, ttl_seconds: int) -> bool:
         """SET NX EX: True if the key was newly claimed. Fails open (True) on Redis errors; Mongo unique indexes still guard."""
         try:

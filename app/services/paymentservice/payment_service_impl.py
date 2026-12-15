@@ -30,8 +30,17 @@ class PaymentServiceImpl(PaymentService):
             raise PaymentError("Los pagos solo están disponibles con MongoDB", 501)
 
     async def register(self, session_id, data, user):
+        payment, _ = await self.register_or_replay(session_id, data, user)
+        return payment
+
+    async def register_or_replay(self, session_id, data, user):
         self._require_repository()
         session = await self._find_visible_session(session_id, user)
+        stored = await self.payment_repository.find_by_idempotency_key(data.idempotency_key)
+        if stored is not None:
+            if stored["session_id"] != session["id"]:
+                raise PaymentError("La clave de idempotencia ya fue utilizada para otra sesión", 409)
+            return stored, True
         if session["status"] != "completed":
             raise PaymentError("La sesión sigue activa; debe cerrarse antes de pagar", 409)
         if session.get("payment_status") == "paid":
@@ -39,7 +48,7 @@ class PaymentServiceImpl(PaymentService):
         if self.cache and not await self.cache.acquire_idempotency_key(
             f"payment:{data.idempotency_key}", settings.REDIS_IDEMPOTENCY_TTL_SECONDS
         ):
-            raise PaymentError("Ya existe un pago con esta clave de idempotencia", 409)
+            raise PaymentError("Ya existe un pago en curso con esta clave de idempotencia", 409)
         try:
             payment = await self.payment_repository.create({
                 "session_id": session["id"], "parking_id": session["parking_id"], "user_id": session["user_id"],
@@ -52,7 +61,7 @@ class PaymentServiceImpl(PaymentService):
         await record_event(self.event_repository, "payment.registered", session["parking_id"], payment["id"],
                            user["id"], {"session_id": session["id"], "amount": str(payment["amount"]),
                                         "method": data.method})
-        return payment
+        return payment, False
 
     async def list_for_session(self, session_id, user):
         self._require_repository()

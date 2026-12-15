@@ -47,13 +47,14 @@ class ReservationsReportItem(BaseModel):
     pending: int = 0
     confirmed: int = 0
     cancelled: int = 0
-    expired: int = 0
+    no_show: int = 0
     completed: int = 0
 
 
 class UserBehaviourReportItem(BaseModel):
     user_id: str
     user_name: str | None = None
+    currency: str | None = None  # amounts are per currency; never summed across currencies
     sessions_count: int
     total_spent: Decimal
     avg_duration_minutes: float | None = None
@@ -72,6 +73,7 @@ class ParkingComparisonItem(BaseModel):
     parking_id: str
     parking_name: str | None = None
     city: str | None = None
+    currency: str | None = None  # one row per parking and currency
     revenue: Decimal
-    sessions_count: int
-    occupancy_rate: float
+    sessions_count: int  # sessions in this currency
+    occupancy_rate: float  # per parking, repeated on each of its currency rows

@@ -1,6 +1,3 @@
-from pymongo.errors import DuplicateKeyError
-from app.repositories.users.mongo_user_repository import MongoUserRepository
-from app.repositories.vehicles.mongo_vehicle_repository import MongoVehicleRepository
 from app.repositories.ports import RepositoryConflictError
 from app.schemas.vehicle_schema import VehicleCreate, VehicleFields, VehicleUpdate
 from app.services.vehicleservice.vehicle_service import VehicleService
@@ -9,9 +6,9 @@ from app.services.vehicleservice.vehicle_errors import (
 )
 
 class VehicleServiceImpl(VehicleService):
-    def __init__(self, user_repository=None, vehicle_repository=None):
-        self.user_repository = user_repository or MongoUserRepository()
-        self.vehicle_repository = vehicle_repository or MongoVehicleRepository()
+    def __init__(self, user_repository, vehicle_repository):
+        self.user_repository = user_repository
+        self.vehicle_repository = vehicle_repository
 
     async def _ensure_user(self, user_id):
         try:
@@ -24,7 +21,7 @@ class VehicleServiceImpl(VehicleService):
         data = vehicle.model_dump()
         await self._ensure_user(data["user_id"])
         try: return await self.vehicle_repository.create(data)
-        except (DuplicateKeyError, RepositoryConflictError) as exc: raise VehicleAlreadyExistsError("Ya existe un vehículo con esta placa") from exc
+        except RepositoryConflictError as exc: raise VehicleAlreadyExistsError("Ya existe un vehículo con esta placa") from exc
 
     async def find_all(self): return await self.vehicle_repository.find_all()
     async def find_by_user(self, user_id):
@@ -54,7 +51,7 @@ class VehicleServiceImpl(VehicleService):
         except ValueError as exc:
             raise VehicleValidationError(str(exc)) from exc
         try: return await self.vehicle_repository.update(vehicle_id, changes)
-        except (DuplicateKeyError, RepositoryConflictError) as exc: raise VehicleAlreadyExistsError("Ya existe un vehículo con esta placa") from exc
+        except RepositoryConflictError as exc: raise VehicleAlreadyExistsError("Ya existe un vehículo con esta placa") from exc
 
     async def delete(self, vehicle_id):
         await self.find_by_id(vehicle_id)

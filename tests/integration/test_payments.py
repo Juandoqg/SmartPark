@@ -99,3 +99,20 @@ def test_payment_idempotency_key_is_claimed_in_redis_with_ttl(api, backend, staf
 
     ttl = redis_client().ttl(f"smartpark:idempotency:payment:{key}")
     assert 86000 < ttl <= 86400  # REDIS_IDEMPOTENCY_TTL_SECONDS
+
+
+def test_retry_with_the_same_key_returns_the_original_payment_with_200(api, backend, staff):
+    parking = create_parking(api, staff, spaces=1)
+    owner = create_user(api)
+    session = _closed_session(api, staff, parking, owner, create_vehicle(api, owner))
+    key = idem_key()
+    if backend == "postgresql":
+        assert _pay(api, owner, session, key=key).status_code == 501
+        return
+
+    original = ok(_pay(api, owner, session, key=key), 201).json()
+    retry = _pay(api, owner, session, key=key)
+
+    assert retry.status_code == 200
+    assert retry.json()["id"] == original["id"]
+    assert count_rows(backend, "payments", session_id=session["id"]) == 1

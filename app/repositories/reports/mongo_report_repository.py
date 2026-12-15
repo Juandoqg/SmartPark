@@ -214,12 +214,17 @@ def sessions_summary_pipeline(start=None, end=None, parking_id=None):
 
 def reservations_summary_pipeline(start=None, end=None, parking_id=None):
     """Per parking: reservation counts by status, filtered by reservation start."""
-    statuses = ("pending", "confirmed", "cancelled", "expired", "completed")
+    statuses = ("pending", "confirmed", "cancelled", "no_show", "completed")
     return [
         *_filters(_period("starts_at", start, end), parking_id),
         {"$group": {
             "_id": "$parking_id",
-            **{status: _count_when(status) for status in statuses},
+            "pending": _count_when("pending"),
+            "confirmed": _count_when("confirmed"),
+            "cancelled": _count_when("cancelled"),
+            "completed": _count_when("completed"),
+            # Legacy `expired` documents were replaced by no_show; both count as no_show.
+            "no_show": {"$sum": {"$cond": [{"$in": ["$status", ["no_show", "expired"]]}, 1, 0]}},
         }},
         {"$addFields": {"parking_id": "$_id"}},
         *PARKING_LOOKUP,
@@ -235,38 +240,65 @@ def reservations_summary_pipeline(start=None, end=None, parking_id=None):
 
 
 def users_behaviour_pipeline(start=None, end=None, parking_id=None, limit=20):
-    """Per user: sessions (by entry_at) and reservations (by starts_at) merged in one pass, top spenders first."""
+    """Top `limit` users by their largest per-currency spend, one row per user and currency.
+
+    Ties break by user_id, then currency. Reservation counts are per user and repeat on each of the
+    user's rows; a user without sessions gets one row with currency null.
+    """
     return [
         *_filters(_period("entry_at", start, end), parking_id),
-        {"$project": {"_id": 0, "user_id": 1, "kind": {"$literal": "session"}, "status": 1,
-                      "total_amount": 1, "duration_minutes": 1}},
+        {"$group": {
+            "_id": {"user_id": "$user_id", "currency": "$tariff_snapshot.currency"},
+            "sessions_count": {"$sum": 1},
+            "total_spent": {"$sum": "$total_amount"},
+            "avg_duration_minutes": {"$avg": {"$cond": [
+                {"$eq": ["$status", "completed"]}, "$duration_minutes", None]}},
+        }},
+        {"$project": {"_id": 0, "kind": {"$literal": "session"}, "user_id": "$_id.user_id",
+                      "currency": "$_id.currency", "sessions_count": 1, "total_spent": 1,
+                      "avg_duration_minutes": 1}},
         {"$unionWith": {"coll": "reservations", "pipeline": [
             *_filters(_period("starts_at", start, end), parking_id),
-            {"$project": {"_id": 0, "user_id": 1, "kind": {"$literal": "reservation"}, "status": 1}},
+            {"$group": {
+                "_id": "$user_id",
+                "reservations_count": {"$sum": 1},
+                "cancelled_reservations": _count_when("cancelled"),
+            }},
+            {"$project": {"_id": 0, "kind": {"$literal": "reservation"}, "user_id": "$_id",
+                          "reservations_count": 1, "cancelled_reservations": 1}},
         ]}},
+        # Collect every user's rows so the limit below counts users, not user+currency rows.
         {"$group": {
             "_id": "$user_id",
-            "sessions_count": {"$sum": {"$cond": [{"$eq": ["$kind", "session"]}, 1, 0]}},
-            "total_spent": {"$sum": {"$cond": [{"$eq": ["$kind", "session"]}, "$total_amount", 0]}},
-            "avg_duration_minutes": {"$avg": {"$cond": [
-                {"$and": [{"$eq": ["$kind", "session"]}, {"$eq": ["$status", "completed"]}]},
-                "$duration_minutes",
-                None,
-            ]}},
-            "reservations_count": {"$sum": {"$cond": [{"$eq": ["$kind", "reservation"]}, 1, 0]}},
-            "cancelled_reservations": {"$sum": {"$cond": [
-                {"$and": [{"$eq": ["$kind", "reservation"]}, {"$eq": ["$status", "cancelled"]}]}, 1, 0]}},
+            "rows": {"$push": "$$ROOT"},
+            "reservations_count": {"$sum": "$reservations_count"},
+            "cancelled_reservations": {"$sum": "$cancelled_reservations"},
         }},
-        {"$addFields": {"user_id": "$_id"}},
+        {"$addFields": {"rows": {"$filter": {"input": "$rows", "as": "row",
+                                             "cond": {"$eq": ["$$row.kind", "session"]}}}}},
+        {"$addFields": {
+            # A user with reservations but no sessions keeps one row with null currency and zero spend.
+            "rows": {"$cond": [
+                {"$gt": [{"$size": "$rows"}, 0]},
+                "$rows",
+                [{"currency": None, "sessions_count": 0, "total_spent": 0, "avg_duration_minutes": None}],
+            ]},
+        }},
+        {"$addFields": {"best_spent": {"$max": "$rows.total_spent"}}},
         {"$lookup": {"from": "users", "localField": "_id", "foreignField": "_id", "as": "user"}},
         {"$unwind": {"path": "$user", "preserveNullAndEmptyArrays": True}},
+        {"$sort": {"best_spent": -1, "_id": 1}},
+        {"$limit": limit},
+        {"$unwind": "$rows"},
+        {"$sort": {"best_spent": -1, "_id": 1, "rows.total_spent": -1, "rows.currency": 1}},
         {"$project": {
             "_id": 0,
-            "user_id": 1,
+            "user_id": "$_id",
             "user_name": "$user.full_name",
-            "sessions_count": 1,
-            "total_spent": 1,
-            "avg_duration_minutes": {"$round": ["$avg_duration_minutes", 2]},
+            "currency": "$rows.currency",
+            "sessions_count": "$rows.sessions_count",
+            "total_spent": "$rows.total_spent",
+            "avg_duration_minutes": {"$round": ["$rows.avg_duration_minutes", 2]},
             "reservations_count": 1,
             "cancelled_reservations": 1,
             "cancellation_rate": {"$cond": [
@@ -275,13 +307,15 @@ def users_behaviour_pipeline(start=None, end=None, parking_id=None, limit=20):
                 0,
             ]},
         }},
-        {"$sort": {"total_spent": -1, "user_id": 1}},
-        {"$limit": limit},
     ]
 
 
 def parkings_comparison_pipeline(start=None, end=None):
-    """Every parking: revenue and session count in [start, end) plus its current occupancy rate."""
+    """Every parking and currency: revenue and session count in [start, end) plus its current occupancy rate.
+
+    One row per parking and session currency, so amounts are never summed across currencies. A parking
+    without sessions gets a single row with currency null.
+    """
     session_conditions = [{"$eq": ["$parking_id", "$$parking_id"]}, *_period_expr("entry_at", start, end)]
     return [
         {"$lookup": {
@@ -290,13 +324,14 @@ def parkings_comparison_pipeline(start=None, end=None):
             "pipeline": [
                 {"$match": {"$expr": {"$and": session_conditions}}},
                 {"$group": {
-                    "_id": None,
+                    "_id": "$tariff_snapshot.currency",
                     "revenue": {"$sum": {"$cond": [{"$eq": ["$status", "completed"]}, "$total_amount", 0]}},
                     "sessions_count": {"$sum": 1},
                 }},
             ],
             "as": "sessions",
         }},
+        {"$unwind": {"path": "$sessions", "preserveNullAndEmptyArrays": True}},
         {"$lookup": {
             "from": "parking_spaces",
             "let": {"parking_id": "$_id"},
@@ -311,14 +346,15 @@ def parkings_comparison_pipeline(start=None, end=None):
             ],
             "as": "spaces",
         }},
-        {"$addFields": {"stats": {"$arrayElemAt": ["$spaces", 0]}, "totals": {"$arrayElemAt": ["$sessions", 0]}}},
+        {"$addFields": {"stats": {"$arrayElemAt": ["$spaces", 0]}}},
         {"$project": {
             "_id": 0,
             "parking_id": "$_id",
             "parking_name": "$name",
             "city": 1,
-            "revenue": {"$ifNull": ["$totals.revenue", 0]},
-            "sessions_count": {"$ifNull": ["$totals.sessions_count", 0]},
+            "currency": {"$ifNull": ["$sessions._id", None]},
+            "revenue": {"$ifNull": ["$sessions.revenue", 0]},
+            "sessions_count": {"$ifNull": ["$sessions.sessions_count", 0]},
             # Share of the spaces in service that are occupied right now.
             "occupancy_rate": {"$let": {
                 "vars": {"in_service": {"$subtract": ["$stats.total_spaces", "$stats.out_of_service"]}},
@@ -329,7 +365,7 @@ def parkings_comparison_pipeline(start=None, end=None):
                 ]},
             }},
         }},
-        {"$sort": {"revenue": -1, "parking_id": 1}},
+        {"$sort": {"revenue": -1, "parking_id": 1, "currency": 1}},
     ]
 
 

@@ -152,7 +152,7 @@ class PostgresDB:
                     estimated_total NUMERIC(12,2) NOT NULL CHECK (estimated_total >= 0),
                     starts_at TIMESTAMPTZ NOT NULL,
                     ends_at TIMESTAMPTZ NOT NULL CHECK (ends_at > starts_at),
-                    status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','cancelled','completed','expired')),
+                    status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','cancelled','completed','no_show')),
                     idempotency_key VARCHAR(128) NOT NULL,
                     request_fingerprint CHAR(64) NOT NULL,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -160,10 +160,16 @@ class PostgresDB:
                     UNIQUE (created_by, idempotency_key)
                 )
             """)
-            # Idempotent upgrade for tables created before the pending/expired statuses existed.
+            # Idempotent upgrade: the old constraint must go before expired rows become no_show.
             await connection.execute("ALTER TABLE reservations DROP CONSTRAINT IF EXISTS reservations_status_check")
+            await connection.execute("UPDATE reservations SET status='no_show' WHERE status='expired'")
             await connection.execute("ALTER TABLE reservations ADD CONSTRAINT reservations_status_check "
-                                     "CHECK (status IN ('pending','confirmed','cancelled','completed','expired'))")
+                                     "CHECK (status IN ('pending','confirmed','cancelled','completed','no_show'))")
+            await connection.execute("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS cancelled_by UUID")
+            await connection.execute("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ")
+            await connection.execute("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS cancellation_reason TEXT")
+            await connection.execute("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ")
+            await connection.execute("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS session_id UUID")
             await connection.execute("ALTER TABLE reservations ALTER COLUMN status SET DEFAULT 'pending'")
             await connection.execute("CREATE INDEX IF NOT EXISTS reservations_by_space_time_status ON reservations(space_id, starts_at, ends_at, status)")
             await connection.execute("CREATE INDEX IF NOT EXISTS reservations_by_user_date ON reservations(user_id, starts_at DESC)")

@@ -17,31 +17,31 @@ class AlertServiceImpl(AlertService):
         window_end = now + timedelta(minutes=within_minutes)
         grace = timedelta(minutes=settings.RESERVATION_CONFIRM_GRACE_MINUTES)
         ids = await self._due_ids(ALERT_RESERVATIONS_ZSET, now.timestamp(), window_end.timestamp())
-        if ids is None:
-            # Mongo fallback: the deadline window expressed as a starts_at window.
+        if not ids:
+            # Mongo fallback (Redis down or ZSET empty after a restart): the deadline window as a starts_at window.
             found = await self.alert_repository.find_pending_reservations_starting_between(now - grace, window_end - grace)
-        elif not ids:
-            return []
         else:
             found = await self.alert_repository.find_pending_reservations_by_ids(ids)
-        return [self._reservation_alert(item, grace, now) for item in found]
+        return [self._reservation_alert(item, grace, now) for item in self._unique(found)]
 
     async def long_sessions(self, over_minutes):
         self._require_repository()
         now = datetime.now(timezone.utc)
         threshold = now - timedelta(minutes=over_minutes)
         ids = await self._due_ids(ALERT_SESSIONS_ZSET, float("-inf"), threshold.timestamp())
-        if ids is None:
+        if not ids:
             found = await self.alert_repository.find_active_sessions_entered_before(threshold)
-        elif not ids:
-            return []
         else:
             found = await self.alert_repository.find_active_sessions_by_ids(ids)
-        return [self._session_alert(item, now) for item in found]
+        return [self._session_alert(item, now) for item in self._unique(found)]
 
     def _require_repository(self):
         if self.alert_repository is None:
             raise AlertError("Alerts are only available with the MongoDB backend", 501)
+
+    @staticmethod
+    def _unique(items):
+        return list({item["id"]: item for item in items}.values())
 
     async def _due_ids(self, zset, min_score, max_score):
         if self.cache is None:

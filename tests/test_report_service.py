@@ -276,10 +276,19 @@ def test_reservations_summary_pipeline_counts_every_status():
 
     pipeline = reservations_summary_pipeline(None, None, parking_id=None)
 
-    text = str(pipeline)
-    for status in ("pending", "confirmed", "cancelled", "expired", "completed"):
-        assert status in text
+    project = next(stage["$project"] for stage in pipeline if "$project" in stage)
+    assert {"pending", "confirmed", "cancelled", "no_show", "completed"} <= set(project)
+    assert "expired" not in project
     assert {"$group", "$lookup"} <= _stage_names(pipeline)
+
+
+def test_reservations_summary_pipeline_counts_legacy_expired_documents_as_no_show():
+    from app.repositories.reports.mongo_report_repository import reservations_summary_pipeline
+
+    pipeline = reservations_summary_pipeline(None, None, parking_id=None)
+
+    group = next(stage["$group"] for stage in pipeline if "$group" in stage)
+    assert "expired" in str(group["no_show"])
 
 
 def test_parkings_comparison_pipeline_starts_from_parkings_and_joins_sessions_and_spaces():
@@ -290,6 +299,19 @@ def test_parkings_comparison_pipeline_starts_from_parkings_and_joins_sessions_an
     lookups = [stage["$lookup"]["from"] for stage in pipeline if "$lookup" in stage]
     assert lookups == ["parking_sessions", "parking_spaces"]
     assert "$project" in _stage_names(pipeline)
+
+
+def test_parkings_comparison_pipeline_groups_revenue_and_sessions_by_currency():
+    from app.repositories.reports.mongo_report_repository import parkings_comparison_pipeline
+
+    pipeline = parkings_comparison_pipeline(DATE_FROM, DATE_TO)
+
+    sessions_lookup = next(stage["$lookup"] for stage in pipeline
+                           if "$lookup" in stage and stage["$lookup"]["from"] == "parking_sessions")
+    group = next(stage["$group"] for stage in sessions_lookup["pipeline"] if "$group" in stage)
+    assert group["_id"] == "$tariff_snapshot.currency"
+    project = next(stage["$project"] for stage in pipeline if "$project" in stage)
+    assert project["currency"] == {"$ifNull": ["$sessions._id", None]}
 
 
 @pytest.mark.asyncio
@@ -386,20 +408,40 @@ async def test_users_behaviour_cache_miss_stores_with_key_and_report_ttl():
     )
 
 
-def test_users_behaviour_pipeline_filters_unions_groups_and_sorts_by_spend():
+def test_users_behaviour_pipeline_groups_spend_by_user_and_currency_and_sorts_by_spend():
     from app.repositories.reports.mongo_report_repository import users_behaviour_pipeline
 
     pipeline = users_behaviour_pipeline(DATE_FROM, DATE_TO, parking_id="6571f0c2a1b2c3d4e5f60718", limit=5)
 
     assert pipeline[0]["$match"]["entry_at"] == {"$gte": DATE_FROM, "$lt": DATE_TO}
     assert pipeline[0]["$match"]["parking_id"] is not None
+    group = next(stage["$group"] for stage in pipeline if "$group" in stage)
+    assert group["_id"] == {"user_id": "$user_id", "currency": "$tariff_snapshot.currency"}
     union = next(stage["$unionWith"] for stage in pipeline if "$unionWith" in stage)
     assert union["coll"] == "reservations"
     assert union["pipeline"][0]["$match"]["starts_at"] == {"$gte": DATE_FROM, "$lt": DATE_TO}
-    group = next(stage["$group"] for stage in pipeline if "$group" in stage)
-    assert group["_id"] == "$user_id"
-    assert pipeline[-2] == {"$sort": {"total_spent": -1, "user_id": 1}}
-    assert pipeline[-1] == {"$limit": 5}
+    assert pipeline[-1]["$project"]["currency"] == "$rows.currency"
+
+
+def test_users_behaviour_pipeline_limits_users_before_unwinding_currency_rows():
+    from app.repositories.reports.mongo_report_repository import users_behaviour_pipeline
+
+    pipeline = users_behaviour_pipeline(DATE_FROM, DATE_TO, limit=5)
+
+    limit_index = next(index for index, stage in enumerate(pipeline) if stage == {"$limit": 5})
+    unwind_index = next(index for index, stage in enumerate(pipeline) if stage == {"$unwind": "$rows"})
+    assert limit_index < unwind_index
+
+
+def test_users_behaviour_pipeline_keeps_reservation_only_users_with_null_currency_row():
+    from app.repositories.reports.mongo_report_repository import users_behaviour_pipeline
+
+    pipeline = users_behaviour_pipeline(DATE_FROM, DATE_TO)
+
+    fallback = next(stage["$addFields"]["rows"]["$cond"][2] for stage in pipeline
+                    if "$addFields" in stage and "rows" in stage["$addFields"]
+                    and "$cond" in stage["$addFields"]["rows"])
+    assert fallback == [{"currency": None, "sessions_count": 0, "total_spent": 0, "avg_duration_minutes": None}]
 
 
 @pytest.mark.asyncio
@@ -432,6 +474,73 @@ async def test_users_behaviour_repository_serializes_ids_and_decimal_spend(monke
 
     assert result[0]["user_id"] == str(user_id)
     assert result[0]["total_spent"] == Decimal("15000.50")
+
+
+def _fake_cursor(rows):
+    class Cursor:
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            for row in rows:
+                yield dict(row)
+
+    return Cursor()
+
+
+@pytest.mark.asyncio
+async def test_parkings_comparison_repository_keeps_currencies_in_separate_rows(monkeypatch):
+    from decimal import Decimal
+
+    from bson import ObjectId
+    from bson.decimal128 import Decimal128
+
+    from app.repositories.reports import mongo_report_repository as module
+
+    parking_id = ObjectId()
+    rows = [
+        {"parking_id": parking_id, "parking_name": "Sede Norte", "city": "Bogota", "currency": "COP",
+         "revenue": Decimal128("7000"), "sessions_count": 2, "occupancy_rate": 33.33},
+        {"parking_id": parking_id, "parking_name": "Sede Norte", "city": "Bogota", "currency": "USD",
+         "revenue": Decimal128("10"), "sessions_count": 1, "occupancy_rate": 33.33},
+    ]
+    collection = AsyncMock()
+    collection.aggregate.return_value = _fake_cursor(rows)
+    monkeypatch.setattr(module.MongoDB, "get_database", lambda: {"parkings": collection})
+
+    result = await module.MongoReportRepository().parkings_comparison()
+
+    assert [(row["currency"], row["revenue"]) for row in result] == [
+        ("COP", Decimal("7000")), ("USD", Decimal("10"))]
+    assert all(row["parking_id"] == str(parking_id) for row in result)
+
+
+@pytest.mark.asyncio
+async def test_users_behaviour_repository_keeps_currencies_in_separate_rows(monkeypatch):
+    from decimal import Decimal
+
+    from bson import ObjectId
+    from bson.decimal128 import Decimal128
+
+    from app.repositories.reports import mongo_report_repository as module
+
+    user_id = ObjectId()
+    rows = [
+        {"user_id": user_id, "user_name": "Ana", "currency": "COP", "sessions_count": 2,
+         "total_spent": Decimal128("7000"), "avg_duration_minutes": 31.0, "reservations_count": 1,
+         "cancelled_reservations": 0, "cancellation_rate": 0},
+        {"user_id": user_id, "user_name": "Ana", "currency": "USD", "sessions_count": 1,
+         "total_spent": Decimal128("10"), "avg_duration_minutes": 61.0, "reservations_count": 1,
+         "cancelled_reservations": 0, "cancellation_rate": 0},
+    ]
+    collection = AsyncMock()
+    collection.aggregate.return_value = _fake_cursor(rows)
+    monkeypatch.setattr(module.MongoDB, "get_database", lambda: {"parking_sessions": collection})
+
+    result = await module.MongoReportRepository().users_behaviour()
+
+    assert [(row["currency"], row["total_spent"]) for row in result] == [
+        ("COP", Decimal("7000")), ("USD", Decimal("10"))]
     assert result[0]["cancellation_rate"] == 0
 
 

@@ -6,7 +6,7 @@ import { api } from "../lib/api.js";
 import { loadCatalog, label } from "../lib/catalog.js";
 import { fmtDate, fmtMoney, newKey } from "../lib/format.js";
 import {
-  PAYMENT_COLORS, PAYMENT_METHODS, PAYMENT_STATUS, RESERVATION_STATUS, SESSION_COLORS, SESSION_STATUS,
+  PAYMENT_COLORS, PAYMENT_METHODS, PAYMENT_STATUS, RESERVATION_STATUS, SESSION_COLORS, SESSION_STATUS, reservationStatus,
 } from "../lib/labels.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { useAction } from "../hooks/useAction.js";
@@ -149,7 +149,7 @@ function EntryForm({ catalog, reservations, onDone }) {
       .filter((r) => r.parking_id === parkingId && ["pending", "confirmed"].includes(r.status))
       .map((r) => ({
         value: r.id,
-        label: `${label(catalog.spaceCode, r.space_id)}, ${fmtDate(r.starts_at)} a ${fmtDate(r.ends_at)} (${RESERVATION_STATUS[r.status]})`,
+        label: `${label(catalog.spaceCode, r.space_id)}, ${fmtDate(r.starts_at)} a ${fmtDate(r.ends_at)} (${RESERVATION_STATUS[reservationStatus(r.status)]})`,
       })),
   ];
   // A reservation fixes space, vehicle and tariff; the backend checks it against the entry.
@@ -249,7 +249,7 @@ function PaymentsForm({ session, onPaid }) {
             columns={[
               { key: "created_at", label: "Fecha", render: (p) => fmtDate(p.created_at) },
               { key: "method", label: "Método", render: (p) => PAYMENT_METHODS.find((m) => m.value === p.method)?.label ?? p.method },
-              { key: "amount", label: "Monto", numeric: true, render: (p) => fmtMoney(p.amount) },
+              { key: "amount", label: "Monto", numeric: true, render: (p) => fmtMoney(p.amount, session.tariff_snapshot?.currency) },
               { key: "status", label: "Estado", render: (p) => <StatusBadge value={p.status} labels={PAYMENT_STATUS} colors={PAYMENT_COLORS} /> },
             ]}
             empty="Aún no hay pagos registrados."

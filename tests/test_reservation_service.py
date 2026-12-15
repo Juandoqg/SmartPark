@@ -48,10 +48,10 @@ def make_repositories(order=None):
     reservation_repository = AsyncMock()
     reservation_repository.find_by_idempotency_key.return_value = None
     reservation_repository.has_overlap.return_value = False
-    reservation_repository.expire_overdue.return_value = []
+    reservation_repository.resolve_no_shows.return_value = []
     reservation_repository.create.side_effect = lambda data: {"id": "r1", **data}
     if order is not None:
-        reservation_repository.expire_overdue.side_effect = lambda *a, **k: order.append("expire") or []
+        reservation_repository.resolve_no_shows.side_effect = lambda *a, **k: order.append("resolve") or []
         reservation_repository.find_by_idempotency_key.side_effect = lambda *a: order.append("create") or None
         reservation_repository.find_by_user.side_effect = lambda *a: order.append("list") or []
         reservation_repository.confirm.side_effect = lambda *a: order.append("confirm") or {"id": "r1"}
@@ -130,15 +130,41 @@ async def test_cancel_untracks_reservation_from_pending_or_confirmed():
     service, repository = make_service(cache)
     repository.cancel.return_value = {"id": "r1", "status": "cancelled"}
 
-    result = await service.cancel("r1", USER)
+    result = await service.cancel("r1", USER, "Cambio de planes")
 
     assert result == {"id": "r1", "status": "cancelled"}
-    repository.cancel.assert_awaited_once_with("r1", "u1")
+    repository.cancel.assert_awaited_once_with("r1", cancelled_by="u1", reason="Cambio de planes", owner_id="u1")
     assert cache.untracked == [(ALERT_RESERVATIONS_ZSET, "r1")]
 
 
 @pytest.mark.asyncio
-async def test_expire_overdue_runs_before_create_list_and_confirm():
+async def test_manager_or_admin_may_cancel_any_reservation_and_is_recorded_as_canceller():
+    cache = FakeCache()
+    service, repository = make_service(cache)
+    repository.cancel.return_value = {"id": "r1", "status": "cancelled"}
+
+    await service.cancel("r1", {"id": "m1", "role": "manager"}, "Espacio fuera de servicio")
+
+    repository.cancel.assert_awaited_once_with("r1", cancelled_by="m1", reason="Espacio fuera de servicio", owner_id=None)
+    await service.cancel("r1", {"id": "a1", "role": "admin"}, "Espacio fuera de servicio")
+    assert repository.cancel.await_args.kwargs["owner_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_cancel_of_a_reservation_not_pending_or_confirmed_is_not_found():
+    cache = FakeCache()
+    service, repository = make_service(cache)
+    repository.cancel.return_value = None
+
+    with pytest.raises(ReservationError) as error:
+        await service.cancel("r1", USER, "Cambio de planes")
+
+    assert error.value.status_code == 404
+    assert cache.untracked == []
+
+
+@pytest.mark.asyncio
+async def test_resolve_no_shows_runs_before_create_list_and_confirm():
     order = []
     service, repository = make_service(order=order)
 
@@ -146,20 +172,35 @@ async def test_expire_overdue_runs_before_create_list_and_confirm():
     await service.list_mine(USER)
     await service.confirm("r1", USER)
 
-    assert order == ["expire", "create", "expire", "list", "expire", "confirm"]
+    assert order == ["resolve", "create", "resolve", "list", "resolve", "confirm"]
 
 
 @pytest.mark.asyncio
-async def test_expire_overdue_expires_pending_past_grace_and_untracks_ids():
+async def test_resolve_no_shows_marks_no_shows_and_untracks_ids():
     cache = FakeCache()
     service, repository = make_service(cache)
-    repository.expire_overdue.return_value = [{"id": "r7", "parking_id": "p1", "user_id": "u1"}, {"id": "r8", "parking_id": "p1", "user_id": "u2"}]
+    repository.resolve_no_shows.return_value = [{"id": "r7", "parking_id": "p1", "user_id": "u1"}, {"id": "r8", "parking_id": "p1", "user_id": "u2"}]
 
-    await service.expire_overdue()
+    await service.resolve_no_shows()
 
-    starts_before = repository.expire_overdue.await_args.args[0]
-    assert abs((starts_before - (datetime.now(timezone.utc) - GRACE)).total_seconds()) < 5
+    now, grace_minutes = repository.resolve_no_shows.await_args.args
+    assert abs((now - datetime.now(timezone.utc)).total_seconds()) < 5
+    assert grace_minutes == settings.RESERVATION_CONFIRM_GRACE_MINUTES
     assert cache.untracked == [(ALERT_RESERVATIONS_ZSET, "r7"), (ALERT_RESERVATIONS_ZSET, "r8")]
+
+
+@pytest.mark.asyncio
+async def test_resolve_no_shows_records_reservation_no_show_events():
+    cache = FakeCache()
+    events = AsyncMock()
+    service, repository = make_service(cache)
+    service.event_repository = events
+    repository.resolve_no_shows.return_value = [{"id": "r7", "parking_id": "p1", "user_id": "u1"}]
+
+    await service.resolve_no_shows()
+
+    event = events.record.await_args.args[0]
+    assert (event["type"], event["entity_id"], event["parking_id"], event["user_id"]) == ("reservation.no_show", "r7", "p1", "u1")
 
 
 @pytest.mark.asyncio
@@ -167,13 +208,13 @@ async def test_reservation_rules_work_without_cache():
     service, repository = make_service(cache=None)
     repository.confirm.return_value = {"id": "r1", "status": "confirmed"}
     repository.cancel.return_value = {"id": "r1", "status": "cancelled"}
-    repository.expire_overdue.return_value = [{"id": "r7", "parking_id": "p1", "user_id": "u1"}]
+    repository.resolve_no_shows.return_value = [{"id": "r7", "parking_id": "p1", "user_id": "u1"}]
 
     created = await service.create(make_create_data(), USER)
     await service.list_mine(USER)
     confirmed = await service.confirm("r1", USER)
-    cancelled = await service.cancel("r1", USER)
-    await service.expire_overdue()
+    cancelled = await service.cancel("r1", USER, "Cambio de planes")
+    await service.resolve_no_shows()
 
     assert created["status"] == "pending"
     assert confirmed["status"] == "confirmed"
@@ -190,4 +231,23 @@ async def test_mongo_cancel_returns_none_when_reservation_is_already_cancelled(m
     repository = module.MongoReservationRepository()
     monkeypatch.setattr(repository, "collection", lambda: collection)
 
-    assert await repository.cancel("a" * 24, "b" * 24) is None
+    assert await repository.cancel("a" * 24, "b" * 24, "Cambio de planes") is None
+
+
+@pytest.mark.asyncio
+async def test_mongo_reservation_create_translates_duplicate_key_to_conflict(monkeypatch):
+    from pymongo.errors import DuplicateKeyError
+
+    from app.repositories.ports import RepositoryConflictError
+    from app.repositories.reservations import mongo_reservation_repository as module
+
+    collection = AsyncMock()
+    collection.insert_one.side_effect = DuplicateKeyError("E11000 duplicate key")
+    repository = module.MongoReservationRepository()
+    monkeypatch.setattr(repository, "collection", lambda: collection)
+    oid = "a" * 24
+    data = {"parking_id": oid, "space_id": oid, "user_id": oid, "vehicle_id": oid, "tariff_id": oid,
+            "estimated_total": "1000.00", "tariff_snapshot": {"hourly_rate": "1000.00", "reservation_rate": "0"}}
+
+    with pytest.raises(RepositoryConflictError):
+        await repository.create(data)

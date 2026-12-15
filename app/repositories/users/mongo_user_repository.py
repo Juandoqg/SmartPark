@@ -1,6 +1,8 @@
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 from uuid import UUID
 from app.database.mongodb import MongoDB
+from app.repositories.ports import RepositoryConflictError
 from app.repositories.users.user_repository import UserRepository
 
 
@@ -27,7 +29,10 @@ class MongoUserRepository(UserRepository):
 
     @classmethod
     async def create(cls, data):
-        result = await cls.collection().insert_one(data)
+        try:
+            result = await cls.collection().insert_one(data)
+        except DuplicateKeyError as exc:
+            raise RepositoryConflictError("Ya existe un usuario con este correo") from exc
         return {"id": str(result.inserted_id), **data}
 
     @classmethod
@@ -47,7 +52,10 @@ class MongoUserRepository(UserRepository):
 
     @classmethod
     async def update(cls, user_id, data):
-        await cls.collection().update_one({"_id": _mongo_id(user_id)}, {"$set": data})
+        try:
+            await cls.collection().update_one({"_id": _mongo_id(user_id)}, {"$set": data})
+        except DuplicateKeyError as exc:
+            raise RepositoryConflictError("Ya existe un usuario con este correo") from exc
         return await cls.find_by_id(user_id)
 
     @classmethod
