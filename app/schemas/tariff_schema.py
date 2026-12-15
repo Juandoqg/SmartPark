@@ -30,6 +30,11 @@ class TariffCreate(BaseModel):
         return value.upper()
 
 
+class TariffCreateForParking(TariffCreate):
+    # The nested route takes parking_id from the path; a body value must match it.
+    parking_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
 class TariffUpdate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     name: str | None = Field(default=None, min_length=2, max_length=80)

@@ -1,5 +1,8 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from app.config.settings import settings
 from app.database.backend import create_backend
 from app.controllers.user_controller import router as user_router
@@ -8,10 +11,14 @@ from app.controllers.parking_controller import router as parking_router
 from app.controllers.parking_space_controller import router as parking_space_router
 from app.database.redis_cache import RedisCache
 from app.controllers.auth_controller import router as auth_router
+from app.controllers.tariff_controller import root_router as tariff_root_router
 from app.controllers.tariff_controller import router as tariff_router
 from app.controllers.reservation_controller import router as reservation_router
 from app.controllers.parking_session_controller import router as parking_session_router
 from app.controllers.report_controller import router as report_router
+from app.controllers.payment_controller import router as payment_router
+from app.controllers.alert_controller import router as alert_router
+from app.controllers.event_controller import router as event_router
 
 
 @asynccontextmanager
@@ -46,9 +53,17 @@ app.include_router(vehicle_router, prefix=settings.API_V1_PREFIX)
 app.include_router(parking_router, prefix=settings.API_V1_PREFIX)
 app.include_router(parking_space_router, prefix=settings.API_V1_PREFIX)
 app.include_router(tariff_router, prefix=settings.API_V1_PREFIX)
+app.include_router(tariff_root_router, prefix=settings.API_V1_PREFIX)
 app.include_router(reservation_router, prefix=settings.API_V1_PREFIX)
 app.include_router(parking_session_router, prefix=settings.API_V1_PREFIX)
 app.include_router(report_router, prefix=settings.API_V1_PREFIX)
+app.include_router(payment_router, prefix=settings.API_V1_PREFIX)
+app.include_router(alert_router, prefix=settings.API_V1_PREFIX)
+app.include_router(event_router, prefix=settings.API_V1_PREFIX)
+# React build (frontend/dist, `npm run build`); mounted after the API routers so /api/v1 keeps priority.
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if FRONTEND_DIST.is_dir():
+    app.mount("/app", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
 
 
 @app.get("/health", tags=["Health"])

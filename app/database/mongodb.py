@@ -18,7 +18,7 @@ class MongoDB:
     @classmethod
     async def create_collections(cls):
         existing = await cls.database.list_collection_names()
-        for name in ("users", "vehicles", "parkings", "parking_spaces", "tariffs", "reservations", "parking_sessions"):
+        for name in ("users", "vehicles", "parkings", "parking_spaces", "tariffs", "reservations", "parking_sessions", "payments", "parking_events"):
             if name not in existing:
                 await cls.database.create_collection(name)
         await cls.migrate_parking_zones()
@@ -81,6 +81,23 @@ class MongoDB:
         )
         await cls.database["reservations"].create_index(
             [("user_id", 1), ("idempotency_key", 1)], unique=True, name="unique_reservation_idempotency"
+        )
+        await cls.database["reservations"].create_index(
+            [("status", 1), ("starts_at", 1)], name="reservations_by_status_start"
+        )
+        await cls.database["reservations"].create_index(
+            [("parking_id", 1), ("created_at", -1)], name="reservations_by_parking_created"
+        )
+        await cls.database["parking_sessions"].create_index(
+            [("status", 1), ("entry_at", 1)], name="sessions_by_status_entry_date"
+        )
+        await cls.database["payments"].create_index("idempotency_key", unique=True, name="unique_payment_idempotency")
+        await cls.database["payments"].create_index("session_id", unique=True, name="unique_payment_session")
+        await cls.database["parking_events"].create_index(
+            [("parking_id", 1), ("created_at", -1)], name="events_by_parking_created"
+        )
+        await cls.database["parking_events"].create_index(
+            [("type", 1), ("created_at", -1)], name="events_by_type_created"
         )
 
     @classmethod

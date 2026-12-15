@@ -16,3 +16,20 @@ class ReservationRepository(ABC):
 
     @abstractmethod
     async def cancel(self, reservation_id: str, user_id: str): ...
+
+    @abstractmethod
+    async def confirm(self, reservation_id: str, user_id: str):
+        """Set pending -> confirmed for the owner; return the updated reservation or None."""
+
+    @abstractmethod
+    async def find_entry_reservation(self, space_id: str, user_id: str, now, hold_minutes: int, grace_minutes: int,
+                                     reservation_id: str | None = None):
+        """Pending/confirmed reservation of user_id for space_id whose hold window contains now (by id if given), or None."""
+
+    @abstractmethod
+    async def mark_completed(self, reservation_id: str):
+        """Set pending/confirmed -> completed; return the updated reservation or None."""
+
+    @abstractmethod
+    async def expire_overdue(self, starts_before) -> list[dict]:
+        """Set pending reservations with starts_at < starts_before to expired; return their id, parking_id and user_id."""

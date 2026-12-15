@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import timedelta
 from uuid import uuid4
 from app.database.postgres import PostgresDB, as_uuid, translate_constraint_errors
 from app.repositories.ports import RepositoryConflictError
@@ -26,7 +26,7 @@ class PostgresReservationRepository(ReservationRepository):
 
     async def has_overlap(self, space_id, starts_at, ends_at):
         async with PostgresDB.get_pool().acquire() as conn:
-            return await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM reservations WHERE space_id=$1 AND status='confirmed'
+            return await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM reservations WHERE space_id=$1 AND status IN ('pending','confirmed')
                 AND starts_at < $3 AND ends_at > $2)""", as_uuid(space_id), starts_at, ends_at)
 
     @translate_constraint_errors
@@ -34,7 +34,7 @@ class PostgresReservationRepository(ReservationRepository):
         async with PostgresDB.get_pool().acquire() as conn:
             async with conn.transaction():
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", data["space_id"])
-                if await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM reservations WHERE space_id=$1 AND status='confirmed'
+                if await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM reservations WHERE space_id=$1 AND status IN ('pending','confirmed')
                     AND starts_at < $3 AND ends_at > $2)""", as_uuid(data["space_id"]), data["starts_at"], data["ends_at"]):
                     raise RepositoryConflictError("El espacio ya está reservado en ese horario")
                 row = await conn.fetchrow("""INSERT INTO reservations
@@ -42,8 +42,9 @@ class PostgresReservationRepository(ReservationRepository):
                      starts_at, ends_at, status, idempotency_key, request_fingerprint)
                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14) RETURNING *""",
                     uuid4(), as_uuid(data["parking_id"]), as_uuid(data["space_id"]), as_uuid(data["user_id"]),
-                    as_uuid(data["created_by"]), as_uuid(data["vehicle_id"]), as_uuid(data["tariff_id"]),
-                    json.dumps(data["tariff_snapshot"], default=str),
+                    as_uuid(data.get("created_by", data["user_id"])), as_uuid(data["vehicle_id"]), as_uuid(data["tariff_id"]),
+                    # The pool's jsonb codec serializes the dict; json.dumps here would double-encode it.
+                    data["tariff_snapshot"],
                     data["estimated_total"], data["starts_at"], data["ends_at"], data["status"],
                     data["idempotency_key"], data["request_fingerprint"])
         return _row(row)
@@ -56,5 +57,37 @@ class PostgresReservationRepository(ReservationRepository):
     async def cancel(self, reservation_id, user_id):
         async with PostgresDB.get_pool().acquire() as conn:
             row = await conn.fetchrow("""UPDATE reservations SET status='cancelled', updated_at=NOW()
-                WHERE id=$1 AND user_id=$2 AND status='confirmed' RETURNING *""", as_uuid(reservation_id), as_uuid(user_id))
+                WHERE id=$1 AND user_id=$2 AND status IN ('pending','confirmed') RETURNING *""", as_uuid(reservation_id), as_uuid(user_id))
         return _row(row)
+
+    async def confirm(self, reservation_id, user_id):
+        async with PostgresDB.get_pool().acquire() as conn:
+            row = await conn.fetchrow("""UPDATE reservations SET status='confirmed', updated_at=NOW()
+                WHERE id=$1 AND user_id=$2 AND status='pending' RETURNING *""", as_uuid(reservation_id), as_uuid(user_id))
+        return _row(row)
+
+    async def find_entry_reservation(self, space_id, user_id, now, hold_minutes, grace_minutes, reservation_id=None):
+        values = [as_uuid(space_id), as_uuid(user_id), now + timedelta(minutes=hold_minutes), now,
+                  now - timedelta(minutes=grace_minutes)]
+        id_clause = ""
+        if reservation_id:
+            values.append(as_uuid(reservation_id))
+            id_clause = f" AND id=${len(values)}"
+        async with PostgresDB.get_pool().acquire() as conn:
+            row = await conn.fetchrow(f"""SELECT * FROM reservations WHERE space_id=$1 AND user_id=$2
+                AND status IN ('pending','confirmed') AND starts_at <= $3 AND ends_at > $4
+                AND (status='confirmed' OR starts_at >= $5){id_clause} LIMIT 1""", *values)
+        return _row(row)
+
+    async def mark_completed(self, reservation_id):
+        async with PostgresDB.get_pool().acquire() as conn:
+            row = await conn.fetchrow("""UPDATE reservations SET status='completed', updated_at=NOW()
+                WHERE id=$1 AND status IN ('pending','confirmed') RETURNING *""", as_uuid(reservation_id))
+        return _row(row)
+
+    async def expire_overdue(self, starts_before):
+        async with PostgresDB.get_pool().acquire() as conn:
+            rows = await conn.fetch("""UPDATE reservations SET status='expired', updated_at=NOW()
+                WHERE status='pending' AND starts_at < $1 RETURNING id, parking_id, user_id""", starts_before)
+        return [{"id": str(row["id"]), "parking_id": str(row["parking_id"]), "user_id": str(row["user_id"])}
+                for row in rows]

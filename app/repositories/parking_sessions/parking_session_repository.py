@@ -16,3 +16,6 @@ class ParkingSessionRepository(ABC):
     async def find(self, user_id=None, parking_id=None, status=None): ...
     @abstractmethod
     async def close_active(self, session_id, exit_at, duration_minutes, total_amount): ...
+    @abstractmethod
+    async def mark_paid(self, session_id):
+        """Set payment_status='paid' on a completed, unpaid session; return it, or None if not applicable."""

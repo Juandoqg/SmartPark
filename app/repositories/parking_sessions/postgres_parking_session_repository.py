@@ -1,4 +1,3 @@
-import json
 from uuid import uuid4
 
 from app.database.postgres import PostgresDB, as_uuid, translate_constraint_errors
@@ -13,8 +12,6 @@ def _row(row):
     for key in ("id", "parking_id", "space_id", "user_id", "created_by", "vehicle_id", "tariff_id"):
         if result.get(key) is not None:
             result[key] = str(result[key])
-    if isinstance(result.get("tariff_snapshot"), str):
-        result["tariff_snapshot"] = json.loads(result["tariff_snapshot"])
     return result
 
 
@@ -42,7 +39,7 @@ class PostgresParkingSessionRepository(ParkingSessionRepository):
                 space_id = as_uuid(data["space_id"])
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", str(space_id))
                 claimed = await conn.fetchrow("UPDATE parking_spaces SET status='occupied', updated_at=$2 "
-                                              "WHERE id=$1 AND status='available' RETURNING id", space_id, data["entry_at"])
+                                              "WHERE id=$1 AND status IN ('available','reserved') RETURNING id", space_id, data["entry_at"])
                 if claimed is None:
                     raise RepositoryConflictError("El espacio dejó de estar disponible")
                 row = await conn.fetchrow("""INSERT INTO parking_sessions
@@ -51,7 +48,7 @@ class PostgresParkingSessionRepository(ParkingSessionRepository):
                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,'active','pending',$10,$11,$9,$9) RETURNING *""",
                     uuid4(), as_uuid(data["parking_id"]), space_id, as_uuid(data["user_id"]), as_uuid(data["created_by"]),
                     as_uuid(data["vehicle_id"]), as_uuid(data["tariff_id"]),
-                    json.dumps(data["tariff_snapshot"], default=str), data["entry_at"],
+                    data["tariff_snapshot"], data["entry_at"],
                     data["idempotency_key"], data["request_fingerprint"])
         return _row(row)
 
@@ -82,3 +79,10 @@ class PostgresParkingSessionRepository(ParkingSessionRepository):
                 await conn.execute("UPDATE parking_spaces SET status='available', updated_at=$2 "
                                    "WHERE id=$1 AND status='occupied'", current["space_id"], exit_at)
         return _row(current)
+
+    async def mark_paid(self, session_id):
+        async with PostgresDB.get_pool().acquire() as conn:
+            row = await conn.fetchrow("UPDATE parking_sessions SET payment_status='paid', updated_at=NOW() "
+                                      "WHERE id=$1 AND status='completed' AND payment_status<>'paid' RETURNING *",
+                                      as_uuid(session_id))
+        return _row(row)

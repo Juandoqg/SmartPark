@@ -6,21 +6,29 @@ from math import ceil
 
 from pymongo.errors import DuplicateKeyError
 
+from app.config.settings import settings
+from app.database.redis_cache import ALERT_RESERVATIONS_ZSET, ALERT_SESSIONS_ZSET
 from app.repositories.ports import RepositoryConflictError
+from app.services.eventservice.event_recorder import record_event
+from app.services.parkingspaceservice.reserved_spaces import sync_reserved_spaces
 from app.services.parkingsessionservice.parking_session_errors import ParkingSessionError
 from app.services.parkingsessionservice.parking_session_service import ParkingSessionService
 
 
 class ParkingSessionServiceImpl(ParkingSessionService):
-    def __init__(self, space_repository, vehicle_repository, tariff_repository, session_repository, cache=None):
+    def __init__(self, space_repository, vehicle_repository, tariff_repository, session_repository, cache=None,
+                 event_repository=None, reservation_repository=None):
         self.space_repository = space_repository
         self.vehicle_repository = vehicle_repository
         self.tariff_repository = tariff_repository
         self.session_repository = session_repository
         self.cache = cache
+        self.event_repository = event_repository  # None -> no events recorded
+        self.reservation_repository = reservation_repository  # None -> reserved spaces cannot be entered
 
     async def entry(self, data, user):
-        values = data.model_dump()
+        # Dropping None keeps fingerprints of requests sent before reservation_id existed unchanged.
+        values = {key: value for key, value in data.model_dump().items() if value is not None}
         fingerprint = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
         existing = await self.session_repository.find_by_idempotency_key(user["id"], data.idempotency_key)
         if existing:
@@ -28,6 +36,8 @@ class ParkingSessionServiceImpl(ParkingSessionService):
                 raise ParkingSessionError("La clave de idempotencia ya se usó con otros datos", 409)
             return existing
 
+        await sync_reserved_spaces(self.space_repository, self.cache, data.parking_id)
+        reservation_id = getattr(data, "reservation_id", None)
         try:
             space = await self.space_repository.find_by_id(data.space_id)
             vehicle = await self.vehicle_repository.find_by_id(data.vehicle_id)
@@ -42,8 +52,16 @@ class ParkingSessionServiceImpl(ParkingSessionService):
             raise ParkingSessionError("El vehículo no pertenece al usuario", 403)
         if vehicle["vehicle_type"] not in space["allowed_vehicle_types"]:
             raise ParkingSessionError("El espacio no admite este tipo de vehículo", 409)
-        if space["status"] != "available":
+        if space["status"] not in ("available", "reserved"):
             raise ParkingSessionError("El espacio no está disponible", 409)
+        # The owner's hold must be checked for a reserved space or whenever a reservation id is sent.
+        reservation = None
+        if space["status"] == "reserved" or reservation_id:
+            reservation = await self._holding_reservation(data.space_id, vehicle["user_id"], reservation_id)
+            if reservation is None:
+                if reservation_id:
+                    raise ParkingSessionError("La reserva indicada no está vigente para este espacio y usuario", 409)
+                raise ParkingSessionError("El espacio está reservado; solo puede ingresar el titular de una reserva vigente", 409)
         if tariff["parking_id"] != data.parking_id or tariff["vehicle_type"] != vehicle["vehicle_type"] or not tariff["active"]:
             raise ParkingSessionError("La tarifa no está activa o no aplica a este vehículo y sede", 422)
         if await self.session_repository.find_active_by_vehicle(data.vehicle_id):
@@ -72,10 +90,33 @@ class ParkingSessionServiceImpl(ParkingSessionService):
                 raise ParkingSessionError(str(exc), 409) from exc
             if self.cache:
                 await self.cache.invalidate_parking_spaces(data.parking_id)
+                await self.cache.track_deadline(ALERT_SESSIONS_ZSET, result["id"], result["entry_at"].timestamp())
+            await record_event(self.event_repository, "session.entry", data.parking_id, result["id"], user["id"],
+                               {"space_id": data.space_id, "vehicle_id": data.vehicle_id})
+            if reservation is not None:
+                await self.reservation_repository.mark_completed(reservation["id"])
+                if self.cache:
+                    await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation["id"])
+                await record_event(self.event_repository, "reservation.completed", data.parking_id,
+                                   reservation["id"], vehicle["user_id"],
+                                   {"session_id": result["id"], "space_id": data.space_id})
             return result
         finally:
             if self.cache:
                 await self.cache.release_space_lock(data.space_id, data.idempotency_key)
+
+    async def _holding_reservation(self, space_id, owner_id, reservation_id):
+        """The owner's pending/confirmed reservation whose hold window contains now, or None."""
+        if self.reservation_repository is None:
+            return None
+        try:
+            return await self.reservation_repository.find_entry_reservation(
+                space_id, user_id=owner_id, now=datetime.now(timezone.utc),
+                hold_minutes=settings.RESERVATION_HOLD_MINUTES_BEFORE,
+                grace_minutes=settings.RESERVATION_CONFIRM_GRACE_MINUTES, reservation_id=reservation_id,
+            )
+        except (ValueError, TypeError):
+            return None
 
     async def exit(self, session_id, user):
         try:
@@ -112,6 +153,9 @@ class ParkingSessionServiceImpl(ParkingSessionService):
             raise ParkingSessionError("La sesión ya fue cerrada", 409)
         if self.cache:
             await self.cache.invalidate_parking_spaces(session["parking_id"])
+            await self.cache.untrack(ALERT_SESSIONS_ZSET, session_id)
+        await record_event(self.event_repository, "session.exit", session["parking_id"], session_id, user["id"],
+                           {"duration_minutes": duration_minutes, "total_amount": str(total)})
         return completed
 
     async def list_sessions(self, user, parking_id=None, status=None):

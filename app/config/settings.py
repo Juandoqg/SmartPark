@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     REDIS_ENABLED: bool = True
     REDIS_URL: str = "redis://localhost:6379/0"
     REDIS_AVAILABILITY_TTL_SECONDS: int = 30
+    REDIS_IDEMPOTENCY_TTL_SECONDS: int = 86400
+    REDIS_REPORT_TTL_SECONDS: int = 60
+    RESERVATION_CONFIRM_GRACE_MINUTES: int = 15
+    RESERVATION_HOLD_MINUTES_BEFORE: int = 15
     JWT_SECRET_KEY: str = ""
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30, ge=1, le=1440)
     JWT_ALGORITHM: Literal["HS256"] = "HS256"

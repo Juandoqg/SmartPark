@@ -1,6 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from bson import ObjectId
 from bson.decimal128 import Decimal128
+from pymongo import ReturnDocument
 from app.database.mongodb import MongoDB
 from app.repositories.reservations.reservation_repository import ReservationRepository
 
@@ -35,7 +36,7 @@ class MongoReservationRepository(ReservationRepository):
         return self.serialize(await self.collection().find_one({"user_id": _id(user_id), "idempotency_key": key}))
 
     async def has_overlap(self, space_id, starts_at, ends_at):
-        return await self.collection().find_one({"space_id": _id(space_id), "status": "confirmed",
+        return await self.collection().find_one({"space_id": _id(space_id), "status": {"$in": ["pending", "confirmed"]},
             "starts_at": {"$lt": ends_at}, "ends_at": {"$gt": starts_at}}, {"_id": 1}) is not None
 
     async def create(self, data):
@@ -52,7 +53,42 @@ class MongoReservationRepository(ReservationRepository):
         return [self.serialize(x) async for x in self.collection().find({"user_id": _id(user_id)}).sort("starts_at", -1)]
 
     async def cancel(self, reservation_id, user_id):
-        await self.collection().update_one({"_id": _id(reservation_id), "user_id": _id(user_id), "status": "confirmed"},
-            {"$set": {"status": "cancelled", "updated_at": datetime.now(timezone.utc)}})
-        item = await self.collection().find_one({"_id": _id(reservation_id), "user_id": _id(user_id), "status": "cancelled"})
+        # Only a pending/confirmed reservation can be cancelled; a repeat cancel returns None (404), like Postgres.
+        item = await self.collection().find_one_and_update(
+            {"_id": _id(reservation_id), "user_id": _id(user_id), "status": {"$in": ["pending", "confirmed"]}},
+            {"$set": {"status": "cancelled", "updated_at": datetime.now(timezone.utc)}},
+            return_document=ReturnDocument.AFTER)
         return self.serialize(item)
+
+    async def confirm(self, reservation_id, user_id):
+        item = await self.collection().find_one_and_update(
+            {"_id": _id(reservation_id), "user_id": _id(user_id), "status": "pending"},
+            {"$set": {"status": "confirmed", "updated_at": datetime.now(timezone.utc)}},
+            return_document=ReturnDocument.AFTER)
+        return self.serialize(item)
+
+    async def find_entry_reservation(self, space_id, user_id, now, hold_minutes, grace_minutes, reservation_id=None):
+        query = {
+            "space_id": _id(space_id), "user_id": _id(user_id), "status": {"$in": ["pending", "confirmed"]},
+            "starts_at": {"$lte": now + timedelta(minutes=hold_minutes)}, "ends_at": {"$gt": now},
+            "$or": [{"status": "confirmed"}, {"status": "pending", "starts_at": {"$gte": now - timedelta(minutes=grace_minutes)}}],
+        }
+        if reservation_id:
+            query["_id"] = _id(reservation_id)
+        return self.serialize(await self.collection().find_one(query))
+
+    async def mark_completed(self, reservation_id):
+        item = await self.collection().find_one_and_update(
+            {"_id": _id(reservation_id), "status": {"$in": ["pending", "confirmed"]}},
+            {"$set": {"status": "completed", "updated_at": datetime.now(timezone.utc)}},
+            return_document=ReturnDocument.AFTER)
+        return self.serialize(item)
+
+    async def expire_overdue(self, starts_before):
+        query = {"status": "pending", "starts_at": {"$lt": starts_before}}
+        docs = [doc async for doc in self.collection().find(query, {"_id": 1, "parking_id": 1, "user_id": 1})]
+        if docs:
+            await self.collection().update_many({"_id": {"$in": [doc["_id"] for doc in docs]}, "status": "pending"},
+                {"$set": {"status": "expired", "updated_at": datetime.now(timezone.utc)}})
+        return [{"id": str(doc["_id"]), "parking_id": str(doc["parking_id"]), "user_id": str(doc["user_id"])}
+                for doc in docs]

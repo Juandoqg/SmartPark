@@ -93,3 +93,22 @@ class PostgresReportRepository(ReportRepository):
             }
             for row in rows
         ]
+
+    # The remaining reports are MongoDB aggregations only; the service maps this to 501.
+    async def peak_hours(self, start=None, end=None, parking_id=None):
+        raise NotImplementedError
+
+    async def sessions_summary(self, start=None, end=None, parking_id=None):
+        raise NotImplementedError
+
+    async def reservations_summary(self, start=None, end=None, parking_id=None):
+        raise NotImplementedError
+
+    async def parkings_comparison(self, start=None, end=None):
+        raise NotImplementedError
+
+    async def users_behaviour(self, start=None, end=None, parking_id=None, limit=20):
+        raise NotImplementedError
+
+    async def occupancy_timeline(self, first_bucket_start, bucket_count, bucket, parking_id=None):
+        raise NotImplementedError

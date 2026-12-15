@@ -17,11 +17,11 @@ class TariffServiceImpl(TariffService):
             parking = None
         if parking is None:
             raise TariffParkingNotFoundError("Sede no encontrada")
-        if data.parking_id != parking_id:
+        if data.parking_id is not None and data.parking_id != parking_id:
             raise TariffValidationError("parking_id no coincide con la ruta")
         now = datetime.now(timezone.utc)
         values = data.model_dump()
-        values.update(created_at=now, updated_at=now)
+        values.update(parking_id=parking_id, created_at=now, updated_at=now)
         return await self.tariff_repository.create(values)
 
     async def list_by_parking(self, parking_id, active=None):
@@ -32,6 +32,16 @@ class TariffServiceImpl(TariffService):
         if parking is None:
             raise TariffParkingNotFoundError("Sede no encontrada")
         return await self.tariff_repository.find_by_parking(parking_id, active)
+
+    async def list_all(self, parking_id=None, vehicle_type=None, active=None):
+        if parking_id is not None:
+            try:
+                parking = await self.parking_repository.find_by_id(parking_id)
+            except (ValueError, TypeError):
+                parking = None
+            if parking is None:
+                raise TariffParkingNotFoundError("Sede no encontrada")
+        return await self.tariff_repository.find_all(parking_id, vehicle_type, active)
 
     async def update(self, parking_id, tariff_id, data):
         try:

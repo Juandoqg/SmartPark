@@ -1,6 +1,6 @@
 from bson import ObjectId
 from bson.decimal128 import Decimal128
-from datetime import timezone
+from datetime import datetime, timezone
 from pymongo.errors import DuplicateKeyError
 
 from app.database.mongodb import MongoDB
@@ -66,7 +66,7 @@ class MongoParkingSessionRepository(ParkingSessionRepository):
         except DuplicateKeyError as exc:
             raise RepositoryConflictError("Ya existe una sesión activa o la clave de idempotencia ya fue utilizada") from exc
         claimed = await db["parking_spaces"].update_one(
-            {"_id": values["space_id"], "status": "available"},
+            {"_id": values["space_id"], "status": {"$in": ["available", "reserved"]}},
             {"$set": {"status": "occupied", "active_session_id": result.inserted_id,
                       "updated_at": values["entry_at"]}},
         )
@@ -104,4 +104,14 @@ class MongoParkingSessionRepository(ParkingSessionRepository):
             {"_id": current["space_id"], "status": "occupied", "active_session_id": session_id},
             {"$set": {"status": "available", "updated_at": exit_at}, "$unset": {"active_session_id": ""}},
         )
+        return await self.find_by_id(str(session_id))
+
+    async def mark_paid(self, session_id):
+        session_id = _id(session_id)
+        result = await self.collection().update_one(
+            {"_id": session_id, "status": "completed", "payment_status": {"$ne": "paid"}},
+            {"$set": {"payment_status": "paid", "updated_at": datetime.now(timezone.utc)}},
+        )
+        if result.modified_count != 1:
+            return None
         return await self.find_by_id(str(session_id))
