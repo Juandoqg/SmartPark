@@ -4,6 +4,43 @@ Sistema inteligente de gestión de parqueaderos desarrollado con **Python, FastA
 
 SmartPark permite administrar parqueaderos, espacios, usuarios, vehículos, reservas, estancias y pagos, además de generar alertas, eventos y reportes estadísticos sobre ocupación, ingresos y comportamiento de los usuarios. Incluye una interfaz web en `/app`.
 
+## 🔑 Usuarios de prueba
+
+El seed (`scripts/seed_mongo.py`, que se ejecuta automáticamente con `docker compose up --build`) crea estas cuentas para probar cada tipo de usuario:
+
+| Rol | Correo | Contraseña | Qué puede hacer |
+|-----|--------|------------|-----------------|
+| `admin` | `admin@smartpark.com` | `Admin#2026` | Todo: usuarios, sedes, espacios, tarifas, todos los vehículos, reportes, alertas y eventos |
+| `manager` | `manager@smartpark.com` | `Manager#2026` | Operación de sedes: tarifas, ingresos y salidas, reportes, alertas y eventos |
+| `user` | `usuario1@smartpark.com` | `Usuario#2026` | Sus vehículos, reservas, sesiones y pagos (Laura Gómez) |
+| `user` | `usuario2@smartpark.com` | `Usuario#2026` | Ídem (Carlos Pérez) |
+| `user` | `usuario3@smartpark.com` | `Usuario#2026` | Ídem (Valentina Ríos) |
+| `user` | `usuario4@smartpark.com` … `usuario10@smartpark.com` | `Usuario#2026` | Usuarios adicionales con historial |
+
+> ⚠️ Estas credenciales son solo para demos locales. No uses el seed contra una base con datos reales.
+
+## 🚀 Inicio rápido con Docker Compose
+
+Con Docker instalado, un solo comando levanta todo (no hace falta crear `.env`):
+
+```bash
+docker compose up --build
+```
+
+| Servicio | Qué hace | URL / puerto |
+|----------|----------|--------------|
+| `frontend` | Interfaz web (React + Mantine) servida por nginx; reenvía `/api` al backend | http://localhost:5173/app/ |
+| `backend` | API FastAPI | http://localhost:8000/api/v1 (documentación en http://localhost:8000/docs) |
+| `mongodb` | Base de datos principal | `27017` |
+| `redis` | Caché, bloqueos, idempotencia y alertas | `6379` |
+| `seed` | Se ejecuta una vez cuando el backend está listo, carga los datos de demo y termina | — |
+
+- **Datos de demo:** `scripts/seed_mongo.py` carga 3 sedes, 76 espacios, tarifas, 12 usuarios, vehículos, ~30 días de sesiones con pagos, reservas en todos los estados y eventos, para que los reportes y gráficos tengan información desde el primer momento.
+- **Idempotente:** si la base ya tiene datos de demo, el seed no duplica nada. Para empezar de cero: `docker compose down -v` y luego `docker compose up --build`.
+- **Redis no necesita datos iniciales:** es caché con TTL y se llena con el uso. La única excepción son los ZSET de alertas para las reservas pendientes y sesiones activas del seed, que el propio seed carga.
+- **PostgreSQL es opcional** (perfil `postgres`), ver "Comparación de MongoDB y PostgreSQL".
+- Si los puertos `8000` o `5173` ya están ocupados en tu máquina, libéralos antes de levantar el stack; la interfaz en el puerto `5173` usa siempre el backend del stack.
+
 ## 🛠️ Tecnologías
 
 - **Python 3.14.5:** lenguaje de programación.
@@ -327,11 +364,11 @@ Proyecto académico desarrollado por:
 
 La persistencia se puede elegir al iniciar con `DATABASE_BACKEND`. Usuarios, vehículos, sedes, espacios, tarifas, reservas y sesiones funcionan con MongoDB y PostgreSQL. Pagos, alertas, eventos y reportes solo están disponibles con MongoDB y responden `501` con PostgreSQL. Los servicios usan contratos de repositorio compartidos; cada base implementa su propio adaptador.
 
-Con Docker Compose, MongoDB sigue siendo la opción inicial. Para probar PostgreSQL, inicia con la variable de entorno:
+Con Docker Compose, MongoDB sigue siendo la opción inicial y PostgreSQL no se levanta por defecto (perfil `postgres`). Para probar PostgreSQL, activa el perfil e inicia con la variable de entorno:
 
 ```powershell
 $env:DATABASE_BACKEND = "postgresql"
-docker compose up --build
+docker compose --profile postgres up --build
 ```
 
 Para volver a MongoDB:
@@ -341,7 +378,7 @@ $env:DATABASE_BACKEND = "mongodb"
 docker compose up --build
 ```
 
-El servicio de PostgreSQL está incluido en Compose. `POSTGRES_URL` puede configurarse para cambiar la conexión.
+El servicio de PostgreSQL está incluido en Compose bajo el perfil `postgres`. El seed de demo solo carga MongoDB. `POSTGRES_URL` puede configurarse para cambiar la conexión.
 
 En PostgreSQL, el `PATCH` de espacios está disponible y el índice `reservations_by_status_start` acelera las consultas de reservas por estado y hora de inicio. Como el resto del esquema, se crea con `CREATE INDEX IF NOT EXISTS`, también en bases ya existentes.
 
