@@ -2,7 +2,9 @@ from datetime import datetime, timedelta, timezone
 from bson import ObjectId
 from bson.decimal128 import Decimal128
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from app.database.mongodb import MongoDB
+from app.repositories.ports import RepositoryConflictError
 from app.repositories.reservations.reservation_repository import ReservationRepository
 
 
@@ -46,7 +48,10 @@ class MongoReservationRepository(ReservationRepository):
         values["estimated_total"] = Decimal128(str(values["estimated_total"]))
         values["tariff_snapshot"] = {key: Decimal128(str(value)) if key in {"hourly_rate", "reservation_rate"} else value
                                       for key, value in values["tariff_snapshot"].items()}
-        result = await self.collection().insert_one(values)
+        try:
+            result = await self.collection().insert_one(values)
+        except DuplicateKeyError as exc:
+            raise RepositoryConflictError("Ya existe una reserva con esta clave de idempotencia") from exc
         return self.serialize({"_id": result.inserted_id, **values})
 
     async def find_by_user(self, user_id):

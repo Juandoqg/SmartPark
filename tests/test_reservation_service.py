@@ -232,3 +232,22 @@ async def test_mongo_cancel_returns_none_when_reservation_is_already_cancelled(m
     monkeypatch.setattr(repository, "collection", lambda: collection)
 
     assert await repository.cancel("a" * 24, "b" * 24, "Cambio de planes") is None
+
+
+@pytest.mark.asyncio
+async def test_mongo_reservation_create_translates_duplicate_key_to_conflict(monkeypatch):
+    from pymongo.errors import DuplicateKeyError
+
+    from app.repositories.ports import RepositoryConflictError
+    from app.repositories.reservations import mongo_reservation_repository as module
+
+    collection = AsyncMock()
+    collection.insert_one.side_effect = DuplicateKeyError("E11000 duplicate key")
+    repository = module.MongoReservationRepository()
+    monkeypatch.setattr(repository, "collection", lambda: collection)
+    oid = "a" * 24
+    data = {"parking_id": oid, "space_id": oid, "user_id": oid, "vehicle_id": oid, "tariff_id": oid,
+            "estimated_total": "1000.00", "tariff_snapshot": {"hourly_rate": "1000.00", "reservation_rate": "0"}}
+
+    with pytest.raises(RepositoryConflictError):
+        await repository.create(data)
