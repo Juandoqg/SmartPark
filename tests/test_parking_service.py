@@ -77,3 +77,8 @@ async def test_delete_requires_existing_parking():
 
     assert await service.delete("abc") is True
     repository.delete.assert_awaited_once_with("abc")
+
+
+def test_service_requires_injected_repository():
+    with pytest.raises(TypeError):
+        ParkingServiceImpl()

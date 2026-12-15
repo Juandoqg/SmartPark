@@ -1,7 +1,5 @@
 from datetime import datetime, timezone
 
-from pymongo.errors import DuplicateKeyError
-
 from app.config.settings import settings
 from app.repositories.ports import RepositoryConflictError
 from app.schemas.parking_space_schema import ParkingSpaceCreate, ParkingSpaceUpdate
@@ -48,7 +46,7 @@ class ParkingSpaceServiceImpl(ParkingSpaceService):
         })
         try:
             result = await self.space_repository.create(values)
-        except (DuplicateKeyError, RepositoryConflictError) as exc:
+        except RepositoryConflictError as exc:
             raise ParkingSpaceAlreadyExistsError("Ya existe un espacio con ese código en la sede") from exc
         await self._invalidate(parking_id)
         return result
@@ -97,7 +95,7 @@ class ParkingSpaceServiceImpl(ParkingSpaceService):
         changes["updated_at"] = datetime.now(timezone.utc)
         try:
             updated = await self.space_repository.update(space_id, changes)
-        except (DuplicateKeyError, RepositoryConflictError) as exc:
+        except RepositoryConflictError as exc:
             raise ParkingSpaceAlreadyExistsError("Ya existe un espacio con ese código en la sede") from exc
         await self._invalidate(current["parking_id"])
         return updated

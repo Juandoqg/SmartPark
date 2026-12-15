@@ -1,6 +1,8 @@
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 from uuid import UUID
 from app.database.mongodb import MongoDB
+from app.repositories.ports import RepositoryConflictError
 from app.repositories.vehicles.vehicle_repository import VehicleRepository
 
 
@@ -26,7 +28,10 @@ class MongoVehicleRepository(VehicleRepository):
     @classmethod
     async def create(cls, data):
         data = {**data, "user_id": _mongo_id(data["user_id"])}
-        result = await cls.collection().insert_one(data)
+        try:
+            result = await cls.collection().insert_one(data)
+        except DuplicateKeyError as exc:
+            raise RepositoryConflictError("Ya existe un vehículo con esta placa") from exc
         return {"id": str(result.inserted_id), **{**data, "user_id": str(data["user_id"])}}
 
     @classmethod
@@ -55,7 +60,10 @@ class MongoVehicleRepository(VehicleRepository):
     async def update(cls, vehicle_id, data):
         changes = dict(data)
         if "user_id" in changes: changes["user_id"] = _mongo_id(changes["user_id"])
-        await cls.collection().update_one({"_id": _mongo_id(vehicle_id)}, {"$set": changes})
+        try:
+            await cls.collection().update_one({"_id": _mongo_id(vehicle_id)}, {"$set": changes})
+        except DuplicateKeyError as exc:
+            raise RepositoryConflictError("Ya existe un vehículo con esta placa") from exc
         return await cls.find_by_id(vehicle_id)
 
     @classmethod

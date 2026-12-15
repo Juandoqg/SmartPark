@@ -86,14 +86,47 @@ async def test_reservations_expiring_falls_back_to_mongo_when_redis_fails():
 
 
 @pytest.mark.asyncio
-async def test_reservations_expiring_skips_hydration_when_redis_has_no_members():
+async def test_reservations_expiring_falls_back_to_mongo_when_redis_has_no_members():
     repository = AsyncMock()
+    repository.find_pending_reservations_starting_between.return_value = [reservation_doc()]
     cache = AsyncMock()
     cache.due_between.return_value = []
     service = AlertServiceImpl(repository, cache=cache)
 
-    assert await service.reservations_expiring(30) == []
+    result = await service.reservations_expiring(30)
+
+    repository.find_pending_reservations_starting_between.assert_awaited_once_with(
+        NOW - timedelta(minutes=GRACE), NOW + timedelta(minutes=30 - GRACE))
     repository.find_pending_reservations_by_ids.assert_not_awaited()
+    assert [item["reservation_id"] for item in result] == ["r1"]
+
+
+@pytest.mark.asyncio
+async def test_reservations_expiring_deduplicates_repeated_ids():
+    repository = AsyncMock()
+    repository.find_pending_reservations_by_ids.return_value = [reservation_doc("r1"), reservation_doc("r1")]
+    cache = AsyncMock()
+    cache.due_between.return_value = ["r1", "r1"]
+    service = AlertServiceImpl(repository, cache=cache)
+
+    result = await service.reservations_expiring(30)
+
+    assert [item["reservation_id"] for item in result] == ["r1"]
+
+
+@pytest.mark.asyncio
+async def test_long_sessions_falls_back_to_mongo_when_redis_has_no_members():
+    repository = AsyncMock()
+    repository.find_active_sessions_entered_before.return_value = [session_doc()]
+    cache = AsyncMock()
+    cache.due_between.return_value = []
+    service = AlertServiceImpl(repository, cache=cache)
+
+    result = await service.long_sessions(240)
+
+    repository.find_active_sessions_entered_before.assert_awaited_once_with(NOW - timedelta(minutes=240))
+    repository.find_active_sessions_by_ids.assert_not_awaited()
+    assert [item["session_id"] for item in result] == ["ses1"]
 
 
 @pytest.mark.asyncio

@@ -26,7 +26,80 @@ def build_service(session, cache=None):
     sessions.find_by_id.return_value = session
     payments = AsyncMock()
     payments.create.side_effect = lambda data: {"id": "pay1", **data}
+    payments.find_by_idempotency_key.return_value = None
     return PaymentServiceImpl(sessions, payments, cache=cache), sessions, payments
+
+
+def stored_payment(**overrides):
+    payment = {"id": "pay0", "session_id": "s1", "parking_id": "p1", "user_id": "u1", "amount": Decimal("15000.00"),
+               "method": "cash", "status": "paid", "idempotency_key": "pay-key-0001"}
+    payment.update(overrides)
+    return payment
+
+
+@pytest.mark.asyncio
+async def test_retry_with_same_key_and_session_returns_original_payment_without_charging_again():
+    service, sessions, payments = build_service(closed_session(payment_status="paid"))
+    payments.find_by_idempotency_key.return_value = stored_payment()
+
+    payment, replayed = await service.register_or_replay("s1", PAYMENT_DATA, USER)
+
+    assert replayed is True
+    assert payment["id"] == "pay0"
+    payments.find_by_idempotency_key.assert_awaited_once_with("pay-key-0001")
+    payments.create.assert_not_awaited()
+    sessions.mark_paid.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_with_redis_key_already_claimed_returns_stored_payment_instead_of_409():
+    cache = AsyncMock()
+    cache.acquire_idempotency_key.return_value = False
+    service, sessions, payments = build_service(closed_session(payment_status="paid"), cache=cache)
+    payments.find_by_idempotency_key.return_value = stored_payment()
+
+    payment, replayed = await service.register_or_replay("s1", PAYMENT_DATA, USER)
+
+    assert replayed is True
+    assert payment["id"] == "pay0"
+    payments.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_same_key_for_another_session_is_409():
+    service, sessions, payments = build_service(closed_session())
+    payments.find_by_idempotency_key.return_value = stored_payment(session_id="other-session")
+
+    with pytest.raises(PaymentError) as error:
+        await service.register_or_replay("s1", PAYMENT_DATA, USER)
+
+    assert error.value.status_code == 409
+    payments.create.assert_not_awaited()
+    sessions.mark_paid.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_new_payment_is_not_flagged_as_replay():
+    service, sessions, payments = build_service(closed_session())
+
+    payment, replayed = await service.register_or_replay("s1", PAYMENT_DATA, USER)
+
+    assert replayed is False
+    assert payment["status"] == "paid"
+
+
+@pytest.mark.asyncio
+async def test_replay_does_not_record_a_second_event():
+    event_repository = AsyncMock()
+    sessions = AsyncMock()
+    sessions.find_by_id.return_value = closed_session(payment_status="paid")
+    payments = AsyncMock()
+    payments.find_by_idempotency_key.return_value = stored_payment()
+    service = PaymentServiceImpl(sessions, payments, event_repository=event_repository)
+
+    await service.register_or_replay("s1", PAYMENT_DATA, USER)
+
+    event_repository.record.assert_not_awaited()
 
 
 @pytest.mark.asyncio

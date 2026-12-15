@@ -1,9 +1,11 @@
 from datetime import timedelta
 
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 
 from app.database.mongodb import MongoDB
 from app.repositories.parking_spaces.parking_space_repository import ParkingSpaceRepository
+from app.repositories.ports import RepositoryConflictError
 
 
 def _mongo_id(value: str):
@@ -28,7 +30,10 @@ class MongoParkingSpaceRepository(ParkingSpaceRepository):
     @classmethod
     async def create(cls, data: dict):
         data = {**data, "parking_id": _mongo_id(data["parking_id"])}
-        result = await cls.collection().insert_one(data)
+        try:
+            result = await cls.collection().insert_one(data)
+        except DuplicateKeyError as exc:
+            raise RepositoryConflictError("Ya existe un espacio con ese código en la sede") from exc
         return {"id": str(result.inserted_id), **{**data, "parking_id": str(data["parking_id"])} }
 
     @classmethod
@@ -47,7 +52,10 @@ class MongoParkingSpaceRepository(ParkingSpaceRepository):
 
     @classmethod
     async def update(cls, space_id: str, data: dict):
-        await cls.collection().update_one({"_id": _mongo_id(space_id)}, {"$set": data})
+        try:
+            await cls.collection().update_one({"_id": _mongo_id(space_id)}, {"$set": data})
+        except DuplicateKeyError as exc:
+            raise RepositoryConflictError("Ya existe un espacio con ese código en la sede") from exc
         return await cls.find_by_id(space_id)
 
     @classmethod
