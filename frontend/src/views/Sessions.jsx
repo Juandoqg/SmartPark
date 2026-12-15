@@ -6,7 +6,7 @@ import { api } from "../lib/api.js";
 import { loadCatalog, label } from "../lib/catalog.js";
 import { fmtDate, fmtMoney, newKey } from "../lib/format.js";
 import {
-  PAYMENT_COLORS, PAYMENT_METHODS, PAYMENT_STATUS, RESERVATION_STATUS, SESSION_COLORS, SESSION_STATUS,
+  PAYMENT_COLORS, PAYMENT_METHODS, PAYMENT_STATUS, RESERVATION_STATUS, SESSION_COLORS, SESSION_STATUS, reservationStatus,
 } from "../lib/labels.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { useAction } from "../hooks/useAction.js";
@@ -149,7 +149,7 @@ function EntryForm({ catalog, reservations, onDone }) {
       .filter((r) => r.parking_id === parkingId && ["pending", "confirmed"].includes(r.status))
       .map((r) => ({
         value: r.id,
-        label: `${label(catalog.spaceCode, r.space_id)}, ${fmtDate(r.starts_at)} a ${fmtDate(r.ends_at)} (${RESERVATION_STATUS[r.status]})`,
+        label: `${label(catalog.spaceCode, r.space_id)}, ${fmtDate(r.starts_at)} a ${fmtDate(r.ends_at)} (${RESERVATION_STATUS[reservationStatus(r.status)]})`,
       })),
   ];
   // A reservation fixes space, vehicle and tariff; the backend checks it against the entry.

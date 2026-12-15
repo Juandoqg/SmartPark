@@ -1,16 +1,19 @@
 import { useState } from "react";
-import { Button, Group, Modal, Stack, TextInput } from "@mantine/core";
+import { Button, Group, Modal, Stack, Text, Textarea, TextInput } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { IconPlus } from "@tabler/icons-react";
 import { api } from "../lib/api.js";
 import { loadCatalog, label } from "../lib/catalog.js";
 import { fmtDate, localDateTime, newKey, toIso } from "../lib/format.js";
-import { RESERVATION_COLORS, RESERVATION_STATUS } from "../lib/labels.js";
+import { RESERVATION_COLORS, RESERVATION_STATUS, reservationStatus } from "../lib/labels.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { useAction } from "../hooks/useAction.js";
 import { useSpaceSelection } from "../hooks/useSpaceSelection.js";
-import { Async, DataTable, PageHeader, Panel, StatusBadge } from "../components/ui.jsx";
+import { Async, DataTable, PageHeader, Panel, ShortId, StatusBadge } from "../components/ui.jsx";
 import { SpaceFields, VehicleNotice } from "../components/SpaceFields.jsx";
+
+const REASON_MIN = 3;
+const REASON_MAX = 200;
 
 export default function Reservations({ user }) {
   const state = useAsync(async () => {
@@ -18,6 +21,7 @@ export default function Reservations({ user }) {
     return { catalog, list };
   }, [user.id]);
   const [opened, { open, close }] = useDisclosure(false);
+  const [cancelling, setCancelling] = useState(null);
 
   return (
     <Stack gap="lg">
@@ -37,8 +41,25 @@ export default function Reservations({ user }) {
                 { key: "vehicle_id", label: "Vehículo", render: (r) => label(catalog.vehiclePlate, r.vehicle_id) },
                 { key: "starts_at", label: "Inicio", render: (r) => fmtDate(r.starts_at) },
                 { key: "ends_at", label: "Fin", render: (r) => fmtDate(r.ends_at) },
-                { key: "status", label: "Estado", render: (r) => <StatusBadge value={r.status} labels={RESERVATION_STATUS} colors={RESERVATION_COLORS} /> },
-                { key: "actions", label: "Acciones", render: (r) => <ReservationActions reservation={r} onChanged={state.reload} /> },
+                {
+                  key: "status",
+                  label: "Estado",
+                  render: (r) => (
+                    <StatusBadge value={reservationStatus(r.status)} labels={RESERVATION_STATUS} colors={RESERVATION_COLORS} />
+                  ),
+                },
+                { key: "detail", label: "Detalle", render: (r) => <ReservationOutcome reservation={r} userId={user.id} /> },
+                {
+                  key: "actions",
+                  label: "Acciones",
+                  render: (r) => (
+                    <ReservationActions
+                      reservation={r}
+                      onChanged={state.reload}
+                      onCancel={() => setCancelling(r)}
+                    />
+                  ),
+                },
               ]}
               empty="No tienes reservas."
             />
@@ -52,6 +73,13 @@ export default function Reservations({ user }) {
           )}
         </Async>
       </Modal>
+      {cancelling ? (
+        <CancelReservationModal
+          reservation={cancelling}
+          onClose={() => setCancelling(null)}
+          onCancelled={state.reload}
+        />
+      ) : null}
     </Stack>
   );
 }
@@ -100,7 +128,32 @@ function ReservationForm({ catalog, onCreated }) {
   );
 }
 
-function ReservationActions({ reservation, onChanged }) {
+// Who and why for cancelled reservations, the resolution date for used and unused ones.
+function ReservationOutcome({ reservation, userId }) {
+  const status = reservationStatus(reservation.status);
+  if (status === "cancelled") {
+    const who = reservation.cancelled_by === userId ? "Tú" : "Gestor/Administrador";
+    return (
+      <Text size="sm">
+        {`Cancelada por: ${who} el ${fmtDate(reservation.cancelled_at)}. Motivo: ${reservation.cancellation_reason ?? "—"}`}
+      </Text>
+    );
+  }
+  if (status === "completed") {
+    return (
+      <Group gap={6} wrap="nowrap">
+        <Text size="sm">{`Usada el ${fmtDate(reservation.resolved_at)}`}</Text>
+        <ShortId id={reservation.session_id} />
+      </Group>
+    );
+  }
+  if (status === "no_show") {
+    return <Text size="sm" c="dimmed">{`Sin entrada registrada (${fmtDate(reservation.resolved_at)})`}</Text>;
+  }
+  return "—";
+}
+
+function ReservationActions({ reservation, onChanged, onCancel }) {
   const { pending, run } = useAction();
   const canConfirm = reservation.status === "pending";
   const canCancel = ["pending", "confirmed"].includes(reservation.status);
@@ -119,16 +172,55 @@ function ReservationActions({ reservation, onChanged }) {
         </Button>
       ) : null}
       {canCancel ? (
-        <Button
-          size="compact-sm"
-          variant="light"
-          color="red"
-          loading={pending}
-          onClick={() => run(() => api(`/reservations/${reservation.id}/cancel`, { method: "POST" }), "Reserva cancelada", onChanged)}
-        >
+        <Button size="compact-sm" variant="light" color="red" onClick={onCancel}>
           Cancelar
         </Button>
       ) : null}
     </Group>
+  );
+}
+
+// Cancelling requires a reason (3..200 characters); the backend records who cancelled.
+function CancelReservationModal({ reservation, onClose, onCancelled }) {
+  const [reason, setReason] = useState("");
+  const { pending, run } = useAction();
+  const trimmed = reason.trim();
+  const valid = trimmed.length >= REASON_MIN && trimmed.length <= REASON_MAX;
+
+  function submit(event) {
+    event.preventDefault();
+    if (!valid) return;
+    run(
+      () => api(`/reservations/${reservation.id}/cancel`, { method: "POST", body: { reason: trimmed } }),
+      "Reserva cancelada",
+      () => {
+        onClose();
+        onCancelled();
+      },
+    );
+  }
+
+  return (
+    <Modal opened onClose={onClose} title="Cancelar reserva">
+      <form onSubmit={submit}>
+        <Stack gap="md">
+          <Textarea
+            label="Motivo de la cancelación"
+            required
+            autosize
+            minRows={3}
+            maxLength={REASON_MAX}
+            value={reason}
+            onChange={(e) => setReason(e.currentTarget.value)}
+            description={`${trimmed.length}/${REASON_MAX} caracteres (mínimo ${REASON_MIN})`}
+            error={reason.length > 0 && !valid ? `Escribe entre ${REASON_MIN} y ${REASON_MAX} caracteres` : undefined}
+          />
+          <Group justify="flex-end">
+            <Button variant="default" onClick={onClose}>Volver</Button>
+            <Button type="submit" color="red" loading={pending} disabled={!valid}>Cancelar reserva</Button>
+          </Group>
+        </Stack>
+      </form>
+    </Modal>
   );
 }

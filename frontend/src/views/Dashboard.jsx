@@ -25,8 +25,7 @@ export default function Dashboard({ user }) {
       <Async state={state}>
         {({ catalog, activeSessions, revenue }) => {
           const count = (status) => catalog.spaces.filter((space) => space.status === status).length;
-          const todayRevenue = revenue ? revenue.reduce((sum, row) => sum + Number(row.revenue), 0) : null;
-          const currency = revenue?.[0]?.currency ?? "COP";
+          const todayRevenue = revenue ? revenueByCurrency(revenue) : [];
           return (
             <>
               <SimpleGrid cols={{ base: 2, sm: 3, lg: isManager ? 5 : 4 }}>
@@ -34,7 +33,13 @@ export default function Dashboard({ user }) {
                 <Kpi label="Espacios ocupados" value={fmtNumber(count("occupied"))} color="orange" />
                 <Kpi label="Espacios reservados" value={fmtNumber(count("reserved"))} color="violet" />
                 <Kpi label="Sesiones activas" value={fmtNumber(activeSessions.length)} color="blue" />
-                {isManager ? <Kpi label="Ingresos de hoy" value={fmtMoney(todayRevenue, currency)} hint="Todas las sedes" /> : null}
+                {isManager ? (
+                  <Kpi
+                    label="Ingresos de hoy"
+                    value={todayRevenue.length ? todayRevenue.map(({ currency, total }) => fmtMoney(total, currency)).join(" · ") : fmtMoney(0)}
+                    hint="Todas las sedes, por moneda"
+                  />
+                ) : null}
               </SimpleGrid>
               {isManager ? <OccupancyPanel parkings={catalog.parkings} /> : null}
             </>
@@ -43,6 +48,15 @@ export default function Dashboard({ user }) {
       </Async>
     </Stack>
   );
+}
+
+// Sums revenue rows per currency; amounts in different currencies are never added together.
+function revenueByCurrency(rows) {
+  const totals = new Map();
+  for (const row of rows) {
+    totals.set(row.currency, (totals.get(row.currency) ?? 0) + Number(row.revenue));
+  }
+  return [...totals].map(([currency, total]) => ({ currency, total }));
 }
 
 function OccupancyPanel({ parkings }) {
