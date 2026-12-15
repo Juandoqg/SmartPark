@@ -67,4 +67,6 @@ def get_parking_session_service(request: Request) -> ParkingSessionService:
 
 
 def get_report_service(request: Request) -> ReportService:
-    return ReportServiceImpl(request.app.state.backend.report_repository)
+    return ReportServiceImpl(
+        request.app.state.backend.report_repository, cache=request.app.state.redis_cache
+    )

@@ -1,9 +1,11 @@
+import hashlib
 import json
 import logging
 
 from app.config.settings import settings
 
 logger = logging.getLogger(__name__)
+REPORT_CACHE_PREFIX = "smartpark:reports:"
 
 
 class RedisCache:
@@ -33,6 +35,39 @@ class RedisCache:
             await self.client.set(key, json.dumps(value, default=str), ex=ttl_seconds)
         except Exception:
             logger.exception("Redis cache write failed for %s", key)
+
+    @staticmethod
+    def report_key(report: str, params: dict | None = None) -> str:
+        """Deterministic key so identical report requests reuse (are idempotent on) the cache."""
+        canonical = json.dumps(params or {}, sort_keys=True, separators=(",", ":"), default=str)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        return f"{REPORT_CACHE_PREFIX}{report}:{digest}"
+
+    async def get_report_cache(self, report: str, params: dict | None = None):
+        return await self.get_json(self.report_key(report, params))
+
+    async def set_report_cache(
+        self, report: str, params: dict | None, value, ttl_seconds: int
+    ) -> bool:
+        """Cache a report with a TTL; NX keeps concurrent/repeated writes idempotent."""
+        key = self.report_key(report, params)
+        try:
+            stored = await self.client.set(
+                key, json.dumps(value, default=str), ex=ttl_seconds, nx=True
+            )
+            return bool(stored)
+        except Exception:
+            logger.exception("Redis report cache write failed for %s", report)
+            return False
+
+    async def invalidate_report_cache(self, report: str | None = None):
+        pattern = f"{REPORT_CACHE_PREFIX}{report}:*" if report else f"{REPORT_CACHE_PREFIX}*"
+        try:
+            keys = [key async for key in self.client.scan_iter(match=pattern)]
+            if keys:
+                await self.client.delete(*keys)
+        except Exception:
+            logger.exception("Redis report cache invalidation failed for %s", report or "all")
 
     async def invalidate_parking_spaces(self, parking_id: str):
         try:

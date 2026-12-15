@@ -387,3 +387,19 @@ Los reportes requieren rol `manager` o `admin`. MongoDB los calcula con agregaci
 `GET /api/v1/reports/occupancy` devuelve, por sede, el total de espacios, la cantidad en cada estado (`available`, `occupied`, `reserved`, `out_of_service`) y `occupancy_rate`: el porcentaje de espacios ocupados sobre los que están en servicio. El parámetro opcional `parking_id` limita el resultado a una sede.
 
 `GET /api/v1/reports/revenue?date_from=...&date_to=...` devuelve, por sede y moneda, los ingresos (`revenue`), la cantidad de sesiones completadas y la duración promedio en minutos de las sesiones cuya salida ocurrió en el rango. `date_from` se incluye y `date_to` se excluye; ambas son fechas ISO 8601 y, si no traen zona horaria, se interpretan como UTC. `parking_id` es opcional. El índice `sessions_by_status_exit_date` respalda el filtro por estado y fecha de salida.
+
+Los cuatro reportes adicionales están implementados con agregaciones de MongoDB y consultas SQL en PostgreSQL, y requieren rol `manager` o `admin`:
+
+- `GET /api/v1/reports/peak-hours`: sesiones iniciadas agrupadas por hora (UTC) y día de la semana. Devuelve `by_hour`, `by_weekday`, `total_sessions`, `average_duration_minutes`, `peak_hour` y `peak_weekday` (el día se expone con numeración ISO: 1 = lunes, 7 = domingo). Admite `parking_id`, `date_from` y `date_to` opcionales sobre `entry_at`.
+- `GET /api/v1/reports/sessions`: historial de estancias (más recientes primero) y resumen de duración/estado. Admite `parking_id`, `status` (`active` o `completed`), `date_from`/`date_to` sobre `entry_at` y `limit` (1 a 500, por defecto 100). El resumen y la duración promedio se calculan sobre todas las sesiones que cumplen los filtros; el historial se limita con `limit`.
+- `GET /api/v1/reports/reservations`: clasifica las reservas al momento de la consulta: `status = cancelled` es cancelada; `status = confirmed` con `ends_at < $$NOW` es vencida; el resto de `confirmed` es confirmada. Devuelve los totales (`confirmed`, `cancelled`, `expired`, `other`) y el desglose `by_parking`. Admite `parking_id`, `date_from` y `date_to` opcionales sobre `starts_at`.
+- `GET /api/v1/reports/comparison?date_from=...&date_to=...`: compara por sede la ocupación actual de `parking_spaces` con los ingresos por moneda de las sesiones completadas cuya salida cae en el rango (mismos criterios que el reporte de ingresos). Admite `parking_id` opcional.
+
+En los rangos, `date_from` se incluye y `date_to` se excluye; las fechas sin zona horaria se interpretan como UTC. Los cuatro reportes nuevos se cachean en Redis desde `ReportServiceImpl` con un TTL de 60 segundos: la clave incluye el nombre del reporte y todos los filtros, y la escritura usa `SET ... NX` para que dos solicitudes concurrentes no se sobrescriban. La caché es opcional (`REDIS_ENABLED`); si Redis no está disponible o está desactivado, el reporte se calcula igualmente. Los reportes `occupancy` y `revenue` existentes conservan su comportamiento sin caché. Para refrescar un reporte antes del TTL, espera 60 segundos o elimina sus claves `smartpark:reports:*`.
+
+### Prueba manual de reportes con Docker
+
+La guía paso a paso está en [docs/PRUEBA_MANUAL_REPORTES.md](docs/PRUEBA_MANUAL_REPORTES.md). Incluye la creación del administrador, el token JWT y dos scripts opcionales para cargar y limpiar datos de demostración:
+
+- `scripts/seed_reports_demo.js`: crea dos sedes, espacios, estancias y reservas (incluida una reserva confirmada vencida).
+- `scripts/cleanup_reports_demo.js`: elimina únicamente esos documentos demo.
