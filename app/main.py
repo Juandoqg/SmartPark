@@ -60,8 +60,10 @@ app.include_router(report_router, prefix=settings.API_V1_PREFIX)
 app.include_router(payment_router, prefix=settings.API_V1_PREFIX)
 app.include_router(alert_router, prefix=settings.API_V1_PREFIX)
 app.include_router(event_router, prefix=settings.API_V1_PREFIX)
-# Static SPA (no build step); mounted after the API routers so /api/v1 keeps priority.
-app.mount("/app", StaticFiles(directory=Path(__file__).resolve().parent.parent / "frontend", html=True), name="frontend")
+# React build (frontend/dist, `npm run build`); mounted after the API routers so /api/v1 keeps priority.
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if FRONTEND_DIST.is_dir():
+    app.mount("/app", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
 
 
 @app.get("/health", tags=["Health"])

@@ -180,6 +180,27 @@ td .muted { color: var(--muted); font-size: 0.9rem; }
 .heat-legend i { display: inline-block; width: 6rem; height: 0.6rem; border-radius: 2px; background: linear-gradient(90deg, #E6EDF2, var(--teal)); }
 .split { display: grid; grid-template-columns: minmax(0, 2fr) minmax(12rem, 1fr); gap: 1.25rem; }
 
+/* ---------- Charts (hand-rolled SVG, see components/charts.jsx) ---------- */
+.chart { position: relative; margin: 0.25rem 0 0.5rem; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart-axis-title { color: var(--muted); font-size: 0.9rem; margin: 0 0 0.25rem; }
+.chart-grid { stroke: var(--line); stroke-width: 1; }
+.chart-tick { fill: var(--muted); font-size: 12px; }
+.chart-value { fill: var(--ink-soft); font-size: 12px; font-weight: 700; }
+.chart-line { fill: none; stroke: var(--teal); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.chart-area { fill: var(--teal); opacity: 0.12; }
+.chart-cursor { stroke: var(--ink-soft); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart-dot { fill: var(--surface); stroke: var(--teal); stroke-width: 2.5; }
+.chart-bar { fill: var(--teal); }
+.chart-tip {
+  position: absolute; top: 0; transform: translateX(-50%); pointer-events: none; white-space: nowrap;
+  display: grid; gap: 0.1rem; padding: 0.35rem 0.55rem; border-radius: var(--radius);
+  background: var(--ink); color: #FFFFFF; font-size: 0.875rem; box-shadow: 0 8px 20px rgb(16 24 40 / 0.25);
+}
+.chart-tip strong { font-weight: 700; }
+.data-disclosure { margin-top: 0.75rem; }
+.data-disclosure summary { cursor: pointer; color: var(--teal); font-weight: 600; }
+
 /* ---------- Toast ---------- */
 #toast {
   position: fixed; right: 1rem; bottom: 1rem; max-width: min(24rem, calc(100vw - 2rem));
