@@ -7,6 +7,7 @@ from app.config.settings import settings
 from app.database.redis_cache import ALERT_RESERVATIONS_ZSET
 from app.repositories.ports import RepositoryConflictError
 from app.services.eventservice.event_recorder import record_event
+from app.services.parkingspaceservice.reserved_spaces import sync_reserved_spaces
 from app.services.reservationservice.reservation_service import ReservationService
 from app.services.reservationservice.reservation_errors import ReservationError
 
@@ -40,7 +41,8 @@ class ReservationServiceImpl(ReservationService):
             raise ReservationError("Espacio, vehículo o tarifa no encontrados", 404)
         if vehicle["user_id"] != user["id"]:
             raise ReservationError("El vehículo no pertenece al usuario", 403)
-        if space["status"] != "available" or vehicle["vehicle_type"] not in space["allowed_vehicle_types"]:
+        # "reserved" only means another hold window is active; overlaps are checked by time below.
+        if space["status"] not in ("available", "reserved") or vehicle["vehicle_type"] not in space["allowed_vehicle_types"]:
             raise ReservationError("El espacio no admite el vehículo o no está disponible", 409)
         if tariff["parking_id"] != space["parking_id"] or tariff["vehicle_type"] != vehicle["vehicle_type"] or not tariff["active"]:
             raise ReservationError("La tarifa no aplica a este espacio y vehículo", 422)
@@ -68,6 +70,7 @@ class ReservationServiceImpl(ReservationService):
                 await record_event(self.event_repository, "reservation.created", space["parking_id"], reservation["id"],
                                    user["id"], {"space_id": data.space_id, "starts_at": data.starts_at,
                                                 "ends_at": data.ends_at})
+                await sync_reserved_spaces(self.space_repository, self.cache, space["parking_id"])
                 return reservation
             except RepositoryConflictError as exc:
                 raise ReservationError(str(exc), 409) from exc
@@ -90,6 +93,7 @@ class ReservationServiceImpl(ReservationService):
             await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation_id)
         await record_event(self.event_repository, "reservation.cancelled", result.get("parking_id"), reservation_id,
                            user["id"])
+        await sync_reserved_spaces(self.space_repository, self.cache, result.get("parking_id"))
         return result
 
     async def confirm(self, reservation_id, user):
@@ -105,6 +109,7 @@ class ReservationServiceImpl(ReservationService):
             await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation_id)
         await record_event(self.event_repository, "reservation.confirmed", result.get("parking_id"), reservation_id,
                            user["id"])
+        await sync_reserved_spaces(self.space_repository, self.cache, result.get("parking_id"))
         return result
 
     async def expire_overdue(self):
@@ -115,3 +120,5 @@ class ReservationServiceImpl(ReservationService):
                 await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation["id"])
             await record_event(self.event_repository, "reservation.expired", reservation["parking_id"],
                                reservation["id"], reservation["user_id"], {"starts_before": starts_before})
+        for parking_id in {reservation["parking_id"] for reservation in expired}:
+            await sync_reserved_spaces(self.space_repository, self.cache, parking_id)

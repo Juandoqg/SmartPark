@@ -1,3 +1,4 @@
+from datetime import timedelta
 from uuid import uuid4
 from app.database.postgres import PostgresDB, as_uuid, translate_constraint_errors
 from app.repositories.ports import RepositoryConflictError
@@ -59,6 +60,25 @@ class PostgresReservationRepository(ReservationRepository):
         async with PostgresDB.get_pool().acquire() as conn:
             row = await conn.fetchrow("""UPDATE reservations SET status='confirmed', updated_at=NOW()
                 WHERE id=$1 AND user_id=$2 AND status='pending' RETURNING *""", as_uuid(reservation_id), as_uuid(user_id))
+        return _row(row)
+
+    async def find_entry_reservation(self, space_id, user_id, now, hold_minutes, grace_minutes, reservation_id=None):
+        values = [as_uuid(space_id), as_uuid(user_id), now + timedelta(minutes=hold_minutes), now,
+                  now - timedelta(minutes=grace_minutes)]
+        id_clause = ""
+        if reservation_id:
+            values.append(as_uuid(reservation_id))
+            id_clause = f" AND id=${len(values)}"
+        async with PostgresDB.get_pool().acquire() as conn:
+            row = await conn.fetchrow(f"""SELECT * FROM reservations WHERE space_id=$1 AND user_id=$2
+                AND status IN ('pending','confirmed') AND starts_at <= $3 AND ends_at > $4
+                AND (status='confirmed' OR starts_at >= $5){id_clause} LIMIT 1""", *values)
+        return _row(row)
+
+    async def mark_completed(self, reservation_id):
+        async with PostgresDB.get_pool().acquire() as conn:
+            row = await conn.fetchrow("""UPDATE reservations SET status='completed', updated_at=NOW()
+                WHERE id=$1 AND status IN ('pending','confirmed') RETURNING *""", as_uuid(reservation_id))
         return _row(row)
 
     async def expire_overdue(self, starts_before):

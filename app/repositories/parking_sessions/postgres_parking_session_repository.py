@@ -39,7 +39,7 @@ class PostgresParkingSessionRepository(ParkingSessionRepository):
                 space_id = as_uuid(data["space_id"])
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", str(space_id))
                 claimed = await conn.fetchrow("UPDATE parking_spaces SET status='occupied', updated_at=$2 "
-                                              "WHERE id=$1 AND status='available' RETURNING id", space_id, data["entry_at"])
+                                              "WHERE id=$1 AND status IN ('available','reserved') RETURNING id", space_id, data["entry_at"])
                 if claimed is None:
                     raise RepositoryConflictError("El espacio dejó de estar disponible")
                 row = await conn.fetchrow("""INSERT INTO parking_sessions

@@ -66,7 +66,7 @@ class MongoParkingSessionRepository(ParkingSessionRepository):
         except DuplicateKeyError as exc:
             raise RepositoryConflictError("Ya existe una sesión activa o la clave de idempotencia ya fue utilizada") from exc
         claimed = await db["parking_spaces"].update_one(
-            {"_id": values["space_id"], "status": "available"},
+            {"_id": values["space_id"], "status": {"$in": ["available", "reserved"]}},
             {"$set": {"status": "occupied", "active_session_id": result.inserted_id,
                       "updated_at": values["entry_at"]}},
         )

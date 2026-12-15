@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from bson import ObjectId
 from bson.decimal128 import Decimal128
 from pymongo import ReturnDocument
@@ -64,6 +64,23 @@ class MongoReservationRepository(ReservationRepository):
         item = await self.collection().find_one_and_update(
             {"_id": _id(reservation_id), "user_id": _id(user_id), "status": "pending"},
             {"$set": {"status": "confirmed", "updated_at": datetime.now(timezone.utc)}},
+            return_document=ReturnDocument.AFTER)
+        return self.serialize(item)
+
+    async def find_entry_reservation(self, space_id, user_id, now, hold_minutes, grace_minutes, reservation_id=None):
+        query = {
+            "space_id": _id(space_id), "user_id": _id(user_id), "status": {"$in": ["pending", "confirmed"]},
+            "starts_at": {"$lte": now + timedelta(minutes=hold_minutes)}, "ends_at": {"$gt": now},
+            "$or": [{"status": "confirmed"}, {"status": "pending", "starts_at": {"$gte": now - timedelta(minutes=grace_minutes)}}],
+        }
+        if reservation_id:
+            query["_id"] = _id(reservation_id)
+        return self.serialize(await self.collection().find_one(query))
+
+    async def mark_completed(self, reservation_id):
+        item = await self.collection().find_one_and_update(
+            {"_id": _id(reservation_id), "status": {"$in": ["pending", "confirmed"]}},
+            {"$set": {"status": "completed", "updated_at": datetime.now(timezone.utc)}},
             return_document=ReturnDocument.AFTER)
         return self.serialize(item)
 

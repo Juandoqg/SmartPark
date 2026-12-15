@@ -6,6 +6,7 @@ from app.config.settings import settings
 from app.repositories.ports import RepositoryConflictError
 from app.schemas.parking_space_schema import ParkingSpaceCreate, ParkingSpaceUpdate
 from app.services.parkingspaceservice.parking_space_service import ParkingSpaceService
+from app.services.parkingspaceservice.reserved_spaces import sync_reserved_spaces
 from app.services.parkingspaceservice.parking_space_errors import (
     ParkingNotFoundError, ParkingSpaceAlreadyExistsError, ParkingSpaceNotFoundError, ParkingSpaceValidationError,
 )
@@ -54,10 +55,12 @@ class ParkingSpaceServiceImpl(ParkingSpaceService):
 
     async def find_by_parking(self, parking_id: str, status: str | None = None, vehicle_type: str | None = None):
         await self._parking(parking_id)
+        await sync_reserved_spaces(self.space_repository, self.cache, parking_id)
         return await self.space_repository.find_by_parking(parking_id, status=status, vehicle_type=vehicle_type)
 
     async def availability(self, parking_id: str, vehicle_type: str | None = None):
         await self._parking(parking_id)
+        await sync_reserved_spaces(self.space_repository, self.cache, parking_id)
         key = f"smartpark:availability:{parking_id}:{vehicle_type or 'all'}"
         if self.cache:
             cached = await self.cache.get_json(key)

@@ -72,6 +72,7 @@ def get_parking_session_service(request: Request) -> ParkingSessionService:
         backend.parking_session_repository,
         cache=request.app.state.redis_cache,
         event_repository=backend.event_repository,
+        reservation_repository=backend.reservation_repository,
     )
 
 

@@ -11,3 +11,6 @@ class ParkingSpaceRepository(ABC):
     async def update(self, space_id, data): ...
     @abstractmethod
     async def delete(self, space_id): ...
+    @abstractmethod
+    async def sync_reserved(self, parking_id, now, hold_minutes, grace_minutes) -> list[str]:
+        """Set available -> reserved for spaces held now and reserved -> available otherwise; return affected parking ids."""
