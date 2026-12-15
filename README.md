@@ -362,7 +362,7 @@ Proyecto académico desarrollado por:
 
 ## Comparación de MongoDB y PostgreSQL
 
-La persistencia se puede elegir al iniciar con `DATABASE_BACKEND`. Usuarios, vehículos, sedes, espacios, tarifas, reservas y sesiones funcionan con MongoDB y PostgreSQL. Pagos, alertas, eventos y los reportes distintos de `occupancy` y `revenue` solo están disponibles con MongoDB y responden `501` con PostgreSQL. Los servicios usan contratos de repositorio compartidos; cada base implementa su propio adaptador.
+La persistencia se puede elegir al iniciar con `DATABASE_BACKEND`. Usuarios, vehículos, sedes, espacios, tarifas, reservas y sesiones funcionan con MongoDB y PostgreSQL. Pagos, alertas, eventos y los reportes distintos de `occupancy` y `revenue` solo están disponibles con MongoDB y responden `501` con PostgreSQL. Los servicios no conocen la base de datos: dependen de interfaces de repositorio (puertos) y cada base implementa su propio adaptador, que traduce sus errores (por ejemplo, claves duplicadas) a `RepositoryConflictError`. La prueba `tests/test_services_are_db_agnostic.py` falla si algún módulo de `app/services/` importa `pymongo`, `bson`, `asyncpg` o un repositorio concreto. MongoDB es la base principal; PostgreSQL es un segundo adaptador usado para comparar rendimiento, por eso no implementa todos los módulos.
 
 Con Docker Compose, MongoDB sigue siendo la opción inicial y PostgreSQL no se levanta por defecto (perfil `postgres`). Para probar PostgreSQL, activa el perfil e inicia con la variable de entorno:
 
@@ -412,7 +412,7 @@ El `parking_id` se toma de la ruta y no se repite en el JSON. El cuerpo del espa
 Un espacio pasa a `reserved` cuando tiene una reserva `pending` o `confirmed` cuya ventana de retención `[starts_at - RESERVATION_HOLD_MINUTES_BEFORE, ends_at)` contiene el momento actual (15 minutos por defecto). Cuando ninguna reserva queda en esa ventana, vuelve a `available`.
 
 - Solo cambian automáticamente `available` y `reserved`. Los estados `occupied` y `out_of_service` nunca se sobrescriben.
-- La sincronización es perezosa, sin tareas en segundo plano. Se ejecuta antes de consultar disponibilidad, listar espacios o registrar una entrada, y después de crear, confirmar, cancelar o expirar una reserva. Por eso un espacio puede seguir mostrando un estado anterior hasta que alguna de esas operaciones se ejecute.
+- La sincronización se ejecuta antes de consultar disponibilidad, listar espacios o registrar una entrada, después de crear, confirmar o cancelar una reserva, y en cada pasada de la tarea programada de reservas (ver Ciclo de vida de la reserva).
 - `GET /api/v1/parkings/{parking_id}/availability` cuenta solo los espacios en estado `available`.
 
 ### Redis opcional
@@ -428,7 +428,7 @@ En `.env`, configurar `REDIS_ENABLED=true` para activar la integración o `false
 | Disponibilidad por sede y tipo | `smartpark:availability:{parking_id}:{vehicle_type}` (`all` si no se filtra) | `REDIS_AVAILABILITY_TTL_SECONDS` | Consulta directa a la base de datos |
 | Lock por espacio al reservar | `smartpark:space-lock:{space_id}` | 15 s | Sin lock; solo aplica la validación de solapamiento en la base |
 | Idempotencia de pagos | `smartpark:idempotency:payment:{idempotency_key}` | `REDIS_IDEMPOTENCY_TTL_SECONDS` (86400 por defecto) | Índices únicos de MongoDB |
-| Alertas | ZSET `smartpark:alerts:reservations` (score = fecha límite de confirmación) y `smartpark:alerts:sessions` (score = entrada) | Sin TTL; los miembros se quitan al confirmar, cancelar, expirar, completar (al ingresar con la reserva) o salir | Consulta equivalente en MongoDB |
+| Alertas | ZSET `smartpark:alerts:reservations` (score = fecha límite de confirmación) y `smartpark:alerts:sessions` (score = entrada) | Sin TTL; los miembros se quitan al confirmar, cancelar, marcar como no usada, completar (al ingresar con la reserva) o salir | Consulta equivalente en MongoDB, también si el ZSET está vacío |
 | Caché de reportes | `smartpark:report:{nombre}:{parámetros JSON}` | `REDIS_REPORT_TTL_SECONDS` (60 por defecto) | El reporte se calcula en cada petición |
 
 Si Redis falla al leer o escribir caché, la operación continúa con la base de datos. La excepción es el lock de reservas: si no puede adquirirse, la reserva responde `409`.
@@ -445,22 +445,23 @@ Las tarifas se guardan en la colección `tariffs` y se consultan por sede, tipo 
 
 Desactivar una tarifa conserva su historial.
 
-Un usuario autenticado crea una reserva con `POST /api/v1/reservations`, que queda en estado `pending`, enviando `space_id`, `vehicle_id`, `tariff_id`, `starts_at`, `ends_at` (fechas ISO 8601 con zona horaria) y `idempotency_key` (única por usuario). `GET /api/v1/reservations` lista sus reservas y `POST /api/v1/reservations/{reservation_id}/cancel` cancela una reserva `pending` o `confirmed`. El cálculo estimado suma la tarifa de reserva y el cobro por bloques configurados, redondeando cada fracción al siguiente bloque. La reserva conserva una copia de la tarifa y el estimado para que cambios futuros no alteren el precio histórico; el cobro final pertenece al flujo de salida/pago.
+Un usuario autenticado crea una reserva con `POST /api/v1/reservations`, que queda en estado `pending`, enviando `space_id`, `vehicle_id`, `tariff_id`, `starts_at`, `ends_at` (fechas ISO 8601 con zona horaria) y `idempotency_key` (única por usuario). `GET /api/v1/reservations` lista sus reservas y `POST /api/v1/reservations/{reservation_id}/cancel` cancela una reserva `pending` o `confirmed`; el cuerpo exige el motivo: `{"reason": "..."}` (de 3 a 200 caracteres). El cálculo estimado suma la tarifa de reserva y el cobro por bloques configurados, redondeando cada fracción al siguiente bloque. La reserva conserva una copia de la tarifa y el estimado para que cambios futuros no alteren el precio histórico; el cobro final pertenece al flujo de salida/pago.
 
 #### Ciclo de vida de la reserva
 
 | Estado | Significado |
 |---|---|
-| `pending` | Creada; debe confirmarse antes de `starts_at + RESERVATION_CONFIRM_GRACE_MINUTES` (15 minutos por defecto) |
-| `confirmed` | Confirmada por su dueño con `POST /api/v1/reservations/{reservation_id}/confirm` |
-| `cancelled` | Cancelada desde `pending` o `confirmed` |
-| `expired` | `pending` que superó su fecha límite de confirmación |
-| `completed` | `pending` o `confirmed` usada por su titular para ingresar al espacio (ver Sesiones) |
+| `pending` | Vigente. Debe confirmarse antes de `starts_at + RESERVATION_CONFIRM_GRACE_MINUTES` (15 minutos por defecto) |
+| `confirmed` | Vigente. Confirmada por su dueño con `POST /api/v1/reservations/{reservation_id}/confirm` |
+| `completed` | Usada: su titular ingresó al espacio con ella. Guarda `session_id` y `resolved_at` |
+| `no_show` | No usada: una `confirmed` llegó a `ends_at` sin ingreso, o una `pending` no se confirmó a tiempo. Guarda `resolved_at` |
+| `cancelled` | Cancelada desde `pending` o `confirmed`. Guarda `cancelled_by`, `cancelled_at` y `cancellation_reason` |
 
-- Confirmar solo funciona desde `pending` y solo para el dueño. Si la reserva no existe, no está pendiente, no es del usuario o ya venció, responde `404`.
-- Cancelar responde `404` si la reserva no existe, no es del usuario o ya no está `pending` ni `confirmed`.
+- Confirmar solo funciona desde `pending` y solo para el dueño. Si la reserva no existe, no está pendiente, no es del usuario o ya no está vigente, responde `404`.
+- Cancelar puede hacerlo el dueño o un `manager`/`admin`, y queda registrado quién fue. Responde `404` si la reserva no existe, no es visible para el usuario o ya no está `pending` ni `confirmed`, y `422` si falta el motivo.
 - Las reservas `pending` y `confirmed` bloquean el solapamiento de horarios en el mismo espacio.
-- La expiración es perezosa: no hay tareas en segundo plano. Al crear, listar o confirmar reservas, el servidor marca como `expired` las reservas `pending` vencidas y registra el evento `reservation.expired`.
+- Una tarea programada resuelve las reservas no usadas cada `RESERVATION_SWEEP_INTERVAL_SECONDS` (60 segundos por defecto; `0` la desactiva): las marca `no_show`, las quita de las alertas, registra `reservation.no_show` y libera su espacio. Con varias instancias del backend, un bloqueo en Redis (`SET NX EX`) hace que solo una ejecute cada pasada. Además, crear, listar o confirmar reservas aplica la misma resolución antes de responder.
+- Al arrancar, las reservas antiguas con estado `expired` se migran a `no_show`.
 
 Las sesiones representan las estancias reales. `POST /api/v1/sessions/entry` inicia una sesión con `parking_id`, `space_id`, `vehicle_id`, `tariff_id` e `idempotency_key`, y acepta `reservation_id` opcional. El usuario solo puede ingresar un vehículo propio; manager/admin puede registrar ingresos operativos. La API valida sede, compatibilidad y tarifa activa, guarda una copia de la tarifa, marca el espacio ocupado y evita más de una sesión activa por espacio. `GET /api/v1/sessions` lista las sesiones del usuario; manager/admin puede consultar todas, filtrando por `parking_id` y `status` (`active` o `completed`).
 
@@ -497,13 +498,14 @@ Al ingresar con una reserva, esta pasa a `completed`, sale del ZSET de alertas y
 | Código | Caso |
 |---|---|
 | 201 | Pago registrado |
+| 200 | Reintento con la misma `idempotency_key` para la misma sesión: devuelve el pago original sin cobrar de nuevo |
 | 404 | La sesión no existe |
 | 403 | La sesión pertenece a otro usuario |
-| 409 | La sesión sigue activa, ya fue pagada o la clave de idempotencia ya se usó |
+| 409 | La sesión sigue activa, ya fue pagada, o la clave de idempotencia ya se usó en otra sesión |
 | 422 | Datos inválidos |
 | 501 | Backend PostgreSQL |
 
-Evitar duplicados: con Redis, la clave se reserva con `SET NX` en `smartpark:idempotency:payment:{idempotency_key}` durante `REDIS_IDEMPOTENCY_TTL_SECONDS`. Siempre existen índices únicos en MongoDB para `payments.idempotency_key` y `payments.session_id`. Un reintento con la misma clave responde `409` y no devuelve el pago original; ese pago se consulta con `GET`.
+Evitar duplicados: con Redis, la clave se reserva con `SET NX` en `smartpark:idempotency:payment:{idempotency_key}` durante `REDIS_IDEMPOTENCY_TTL_SECONDS`. Siempre existen índices únicos en MongoDB para `payments.idempotency_key` y `payments.session_id`. Un reintento con la misma clave para la misma sesión devuelve `200` con el pago original y no registra otro pago ni otro evento.
 
 MongoDB y PostgreSQL conservan los datos persistentes mediante repositorios específicos seleccionados por `DATABASE_BACKEND`. Redis conserva la caché de disponibilidad existente y adquiere un lock temporal por espacio durante la creación de una reserva; el lock tiene TTL de 15 segundos y se libera solo si pertenece a esa operación. Ambos backends garantizan una clave única de idempotencia por usuario y mantienen índices de consulta por espacio/horario y usuario/fecha.
 
@@ -524,16 +526,16 @@ Los reportes `peak-hours`, `sessions`, `reservations`, `parkings-comparison` y `
 |---|---|---|---|
 | `GET /api/v1/reports/peak-hours` | `parking_id`, `start`, `end` | Entrada de la sesión (`entry_at`) | `day_of_week` (1 = lunes ... 7 = domingo), `hour` (0-23, UTC), `sessions_count`; ordenado por cantidad descendente |
 | `GET /api/v1/reports/sessions` | `parking_id`, `start`, `end` | Entrada (`entry_at`) | Por sede: `total_sessions`, `completed_sessions`, `avg_duration_minutes`, `min_duration_minutes`, `max_duration_minutes` (duraciones solo de sesiones completadas) |
-| `GET /api/v1/reports/reservations` | `parking_id`, `start`, `end` | Inicio de la reserva (`starts_at`) | Por sede: `pending`, `confirmed`, `cancelled`, `expired`, `completed` |
-| `GET /api/v1/reports/parkings-comparison` | `start`, `end` | Entrada (`entry_at`) | Por sede: `revenue` (sesiones completadas), `sessions_count`, `occupancy_rate` actual (no histórica); ordenado por ingresos |
+| `GET /api/v1/reports/reservations` | `parking_id`, `start`, `end` | Inicio de la reserva (`starts_at`) | Por sede: `pending`, `confirmed`, `cancelled`, `no_show`, `completed` (las antiguas `expired` cuentan como `no_show`) |
+| `GET /api/v1/reports/parkings-comparison` | `start`, `end` | Entrada (`entry_at`) | Una fila por sede y moneda: `currency`, `revenue` (sesiones completadas), `sessions_count`, `occupancy_rate` actual de la sede (no histórica). Una sede sin sesiones aparece con `currency: null` e ingreso 0 |
 | `GET /api/v1/reports/occupancy-timeline` | `parking_id`, `start`, `end`, `bucket` (`hour` o `day`) | Solapamiento de sesiones con cada intervalo | Por intervalo: `bucket_start`, `active_sessions`, `occupancy_rate`; orden cronológico |
-| `GET /api/v1/reports/users` | `parking_id`, `start`, `end`, `limit` (1-100, 20 por defecto) | Sesiones por `entry_at`, reservas por `starts_at` | Por usuario: `user_name`, `sessions_count`, `total_spent`, `avg_duration_minutes`, `reservations_count`, `cancelled_reservations`, `cancellation_rate` (%); ordenado por `total_spent` descendente |
+| `GET /api/v1/reports/users` | `parking_id`, `start`, `end`, `limit` (1-100, 20 por defecto) | Sesiones por `entry_at`, reservas por `starts_at` | Una fila por usuario y moneda: `user_name`, `currency`, `sessions_count`, `total_spent`, `avg_duration_minutes`, `reservations_count`, `cancelled_reservations`, `cancellation_rate` (%). `limit` cuenta usuarios, no filas; un usuario con solo reservas aparece con `currency: null`. Orden: mayor gasto en alguna moneda, descendente |
 
 Notas:
 
 - `completed` en reservas cuenta las reservas usadas al ingresar al espacio (ver Sesiones).
 - `occupancy-timeline` sin `end` calcula el rango con la hora de cada petición, así que la clave de caché cambia en cada llamada y el resultado no se reutiliza. Con `end` explícito, la caché sí se aprovecha.
-- `/reports/revenue` filtra por fecha de salida (`exit_at`); `parkings-comparison` y `users` usan la fecha de entrada y suman importes sin separar por moneda.
+- `/reports/revenue` filtra por fecha de salida (`exit_at`); `parkings-comparison` y `users` usan la fecha de entrada. Ningún reporte suma importes de monedas distintas.
 
 ## 🔔 Alertas
 
@@ -544,7 +546,7 @@ Solo para `manager` y `admin`, y solo con MongoDB (`501` con PostgreSQL).
 | `GET /api/v1/alerts/reservations-expiring` | `within_minutes` (1-10080, 30 por defecto) | Reservas `pending` cuya fecha límite de confirmación cae dentro de la ventana: `reservation_id`, `parking_id`, `space_id`, `user_id`, `starts_at`, `confirm_deadline`, `minutes_remaining` |
 | `GET /api/v1/alerts/long-sessions` | `over_minutes` (1-100000, 240 por defecto) | Sesiones activas con entrada anterior al umbral: `session_id`, `parking_id`, `space_id`, `vehicle_id`, `user_id`, `entry_at`, `duration_minutes` |
 
-Con Redis, las alertas leen los ZSET de alertas y consultan MongoDB por los ids obtenidos. Sin Redis, o si Redis falla, consultan MongoDB directamente. Si el ZSET existe pero está vacío, la respuesta es una lista vacía sin consultar MongoDB; por eso los registros creados antes de activar Redis no aparecen.
+Con Redis, las alertas leen los ZSET de alertas y consultan MongoDB por los ids obtenidos. Sin Redis, o si Redis falla, consultan MongoDB directamente. Si el ZSET está vacío (por ejemplo, después de reiniciar Redis), también consultan MongoDB, así que no se pierden alertas.
 
 ## 🧾 Eventos
 
@@ -558,8 +560,8 @@ Filtros: `parking_id`, `type`, `start` (incluido), `end` (excluido) y `limit` (1
 | `session.exit` | id de la sesión | `duration_minutes`, `total_amount` |
 | `reservation.created` | id de la reserva | `space_id`, `starts_at`, `ends_at` |
 | `reservation.confirmed` | id de la reserva | `{}` |
-| `reservation.cancelled` | id de la reserva | `{}` |
-| `reservation.expired` | id de la reserva | `starts_before` |
+| `reservation.cancelled` | id de la reserva | `reason` |
+| `reservation.no_show` | id de la reserva | — |
 | `payment.registered` | id del pago | `session_id`, `amount`, `method` |
 | `reservation.completed` | id de la reserva | `session_id`, `space_id` |
 
@@ -637,9 +639,6 @@ La comparación de tiempos entre PostgreSQL, MongoDB sin Redis y MongoDB con Red
 
 ## ⚠️ Limitaciones conocidas
 
-- La expiración de reservas y la reserva automática de espacios son perezosas; no hay tareas programadas. Un estado puede quedar desfasado hasta la siguiente operación que lo sincronice.
 - Sin `end`, la caché de `occupancy-timeline` no se reutiliza (ver Reportes).
-- Un reintento de pago con la misma clave responde `409` y no devuelve el pago original.
-- Con Redis, un ZSET de alertas vacío no se completa con MongoDB.
-- Los importes de `parkings-comparison` y `users` no se separan por moneda.
+- Una reserva puede tardar hasta `RESERVATION_SWEEP_INTERVAL_SECONDS` en pasar a `no_show` si nadie consulta reservas mientras tanto.
 - La interfaz web no tiene pruebas automatizadas.
