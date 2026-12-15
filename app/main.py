@@ -11,6 +11,7 @@ from app.controllers.parking_controller import router as parking_router
 from app.controllers.parking_space_controller import router as parking_space_router
 from app.database.redis_cache import RedisCache
 from app.controllers.auth_controller import router as auth_router
+from app.controllers.tariff_controller import root_router as tariff_root_router
 from app.controllers.tariff_controller import router as tariff_router
 from app.controllers.reservation_controller import router as reservation_router
 from app.controllers.parking_session_controller import router as parking_session_router
@@ -52,6 +53,7 @@ app.include_router(vehicle_router, prefix=settings.API_V1_PREFIX)
 app.include_router(parking_router, prefix=settings.API_V1_PREFIX)
 app.include_router(parking_space_router, prefix=settings.API_V1_PREFIX)
 app.include_router(tariff_router, prefix=settings.API_V1_PREFIX)
+app.include_router(tariff_root_router, prefix=settings.API_V1_PREFIX)
 app.include_router(reservation_router, prefix=settings.API_V1_PREFIX)
 app.include_router(parking_session_router, prefix=settings.API_V1_PREFIX)
 app.include_router(report_router, prefix=settings.API_V1_PREFIX)

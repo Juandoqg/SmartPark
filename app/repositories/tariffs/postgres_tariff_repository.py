@@ -33,6 +33,14 @@ class PostgresTariffRepository(TariffRepository):
                                     as_uuid(parking_id), active)
         return [_row(row) for row in rows]
 
+    async def find_all(self, parking_id=None, vehicle_type=None, active=None):
+        async with PostgresDB.get_pool().acquire() as conn:
+            rows = await conn.fetch("""SELECT * FROM tariffs
+                WHERE ($1::uuid IS NULL OR parking_id=$1) AND ($2::text IS NULL OR vehicle_type=$2) AND ($3::boolean IS NULL OR active=$3)
+                ORDER BY name""",
+                None if parking_id is None else as_uuid(parking_id), vehicle_type, active)
+        return [_row(row) for row in rows]
+
     @translate_constraint_errors
     async def update(self, tariff_id, data):
         if not data:

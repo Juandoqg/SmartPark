@@ -44,6 +44,16 @@ class MongoTariffRepository(TariffRepository):
             query["active"] = active
         return [self.serialize(x) async for x in self.collection().find(query).sort("name", 1)]
 
+    async def find_all(self, parking_id=None, vehicle_type=None, active=None):
+        query = {}
+        if parking_id is not None:
+            query["parking_id"] = _id(parking_id)
+        if vehicle_type is not None:
+            query["vehicle_type"] = vehicle_type
+        if active is not None:
+            query["active"] = active
+        return [self.serialize(x) async for x in self.collection().find(query).sort("name", 1)]
+
     async def update(self, tariff_id, data):
         data = dict(data)
         for key in ("hourly_rate", "reservation_rate"):
