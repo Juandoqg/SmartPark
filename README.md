@@ -12,6 +12,7 @@ SmartPark permite administrar parqueaderos, espacios, usuarios, vehículos, rese
 - **PyMongo:** conexión asíncrona con MongoDB.
 - **Pydantic:** validación de datos.
 - **Uvicorn:** servidor ASGI.
+- **React y Vite:** interfaz web en `frontend/`.
 
 ## 📋 Requisitos previos
 
@@ -286,6 +287,12 @@ Para visualizar los resultados detallados:
 python -m pytest -v
 ```
 
+Pruebas de integración:
+
+```bash
+python -m pytest -m integration -q
+```
+
 ## 🔄 11. Detener la aplicación
 
 Para detener el servidor FastAPI:
@@ -334,7 +341,9 @@ $env:DATABASE_BACKEND = "mongodb"
 docker compose up --build
 ```
 
-El servicio de PostgreSQL está incluido en Compose. `POSTGRES_URL` puede configurarse para cambiar la conexión. 
+El servicio de PostgreSQL está incluido en Compose. `POSTGRES_URL` puede configurarse para cambiar la conexión.
+
+En PostgreSQL, el `PATCH` de espacios está disponible y el índice `reservations_by_status_start` acelera las consultas de reservas por estado y hora de inicio. Como el resto del esquema, se crea con `CREATE INDEX IF NOT EXISTS`, también en bases ya existentes.
 
 ### CRUD de sedes y zonas
 
@@ -350,7 +359,7 @@ Se validan el nombre, dirección, ciudad y zonas; cada sede debe tener entre 1 y
 
 ### Espacios y disponibilidad
 
-Los espacios se administran en la colección `parking_spaces` de MongoDB (o en la tabla equivalente de PostgreSQL). Cada espacio está asociado a una sede y zona, tiene un código único dentro de la sede, tipos de vehículo admitidos y un estado (`available`, `occupied`, `reserved` o `out_of_service`).
+Los espacios se administran en la colección `parking_spaces` de MongoDB (o en la tabla equivalente de PostgreSQL). Cada espacio está asociado a una sede y zona, tiene un código único dentro de la sede, tipos de vehículo admitidos y un estado (`available`, `occupied`, `reserved` o `out_of_service`). `reserved` lo asigna el sistema (ver más abajo).
 
 - `POST /api/v1/parkings/{parking_id}/spaces`: crea un espacio.
 - `GET /api/v1/parkings/{parking_id}/spaces`: lista espacios; admite filtros opcionales `status` y `vehicle_type`.
@@ -361,9 +370,17 @@ Los espacios se administran en la colección `parking_spaces` de MongoDB (o en l
 
 El `parking_id` se toma de la ruta y no se repite en el JSON. El cuerpo del espacio incluye `zone_id`, que debe existir dentro de la sede. Los tipos canónicos del sistema son `carro`, `moto` y `bicicleta`; también se aceptan `car`, `motorcycle` y `bicycle` como alias y se normalizan a esos valores.
 
+#### Reserva automática de espacios
+
+Un espacio pasa a `reserved` cuando tiene una reserva `pending` o `confirmed` cuya ventana de retención `[starts_at - RESERVATION_HOLD_MINUTES_BEFORE, ends_at)` contiene el momento actual (15 minutos por defecto). Cuando ninguna reserva queda en esa ventana, vuelve a `available`.
+
+- Solo cambian automáticamente `available` y `reserved`. Los estados `occupied` y `out_of_service` nunca se sobrescriben.
+- La sincronización es perezosa, sin tareas en segundo plano. Se ejecuta antes de consultar disponibilidad, listar espacios o registrar una entrada, y después de crear, confirmar, cancelar o expirar una reserva. Por eso un espacio puede seguir mostrando un estado anterior hasta que alguna de esas operaciones se ejecute.
+- `GET /api/v1/parkings/{parking_id}/availability` cuenta solo los espacios en estado `available`.
+
 ### Redis opcional
 
-Redis almacena temporalmente el resultado de disponibilidad por sede y tipo de vehículo. MongoDB o PostgreSQL siguen siendo la fuente persistente. La caché expira según `REDIS_AVAILABILITY_TTL_SECONDS` y se invalida cuando se crea, actualiza o elimina un espacio.
+Redis almacena temporalmente el resultado de disponibilidad por sede y tipo de vehículo. MongoDB o PostgreSQL siguen siendo la fuente persistente. La caché expira según `REDIS_AVAILABILITY_TTL_SECONDS` y se invalida cuando se crea, actualiza o elimina un espacio, y cuando la sincronización automática cambia el estado de algún espacio a `reserved` o `available`.
 
 En `.env`, configurar `REDIS_ENABLED=true` para activar la integración o `false` para ejecutar sin ella. `REDIS_URL` define la conexión. Con Docker Compose, Redis está disponible en el puerto 6379; la aplicación no usa la caché cuando la opción está desactivada.
 
@@ -374,14 +391,22 @@ En `.env`, configurar `REDIS_ENABLED=true` para activar la integración o `false
 | Disponibilidad por sede y tipo | `smartpark:availability:{parking_id}:{vehicle_type}` (`all` si no se filtra) | `REDIS_AVAILABILITY_TTL_SECONDS` | Consulta directa a la base de datos |
 | Lock por espacio al reservar | `smartpark:space-lock:{space_id}` | 15 s | Sin lock; solo aplica la validación de solapamiento en la base |
 | Idempotencia de pagos | `smartpark:idempotency:payment:{idempotency_key}` | `REDIS_IDEMPOTENCY_TTL_SECONDS` (86400 por defecto) | Índices únicos de MongoDB |
-| Alertas | ZSET `smartpark:alerts:reservations` (score = fecha límite de confirmación) y `smartpark:alerts:sessions` (score = entrada) | Sin TTL; los miembros se quitan al confirmar, cancelar, expirar o salir | Consulta equivalente en MongoDB |
+| Alertas | ZSET `smartpark:alerts:reservations` (score = fecha límite de confirmación) y `smartpark:alerts:sessions` (score = entrada) | Sin TTL; los miembros se quitan al confirmar, cancelar, expirar, completar (al ingresar con la reserva) o salir | Consulta equivalente en MongoDB |
 | Caché de reportes | `smartpark:report:{nombre}:{parámetros JSON}` | `REDIS_REPORT_TTL_SECONDS` (60 por defecto) | El reporte se calcula en cada petición |
 
 Si Redis falla al leer o escribir caché, la operación continúa con la base de datos. La excepción es el lock de reservas: si no puede adquirirse, la reserva responde `409`.
 
 ### Tarifas y reservas
 
-Las tarifas se guardan en la colección `tariffs` y se consultan por sede, tipo de vehículo y estado. Un administrador o manager puede crearlas con `POST /api/v1/parkings/{parking_id}/tariffs` (el cuerpo incluye `parking_id`, `name`, `vehicle_type`, `hourly_rate` y, opcionalmente, `currency`, `reservation_rate` y `billing_increment_minutes`). `GET` lista las tarifas; `PATCH /api/v1/parkings/{parking_id}/tariffs/{tariff_id}` actualiza precio, nombre, incremento o estado. Desactivar una tarifa conserva su historial.
+Las tarifas se guardan en la colección `tariffs` y se consultan por sede, tipo de vehículo y estado. Un `manager` o `admin` puede crearlas con `POST /api/v1/tariffs`, cuyo cuerpo incluye `parking_id`, o con `POST /api/v1/parkings/{parking_id}/tariffs`, donde `parking_id` se toma de la ruta y el cuerpo puede omitirlo; si el cuerpo trae otro valor, responde `422`. Ambos reciben `name`, `vehicle_type`, `hourly_rate` y, opcionalmente, `currency`, `reservation_rate` y `billing_increment_minutes`.
+
+| Endpoint | Acceso | Filtros |
+|---|---|---|
+| `GET /api/v1/tariffs` | Usuario autenticado | `parking_id`, `vehicle_type`, `active` (todas las sedes o una) |
+| `GET /api/v1/parkings/{parking_id}/tariffs` | Usuario autenticado | `active` |
+| `PATCH /api/v1/parkings/{parking_id}/tariffs/{tariff_id}` | `manager` o `admin` | Actualiza precio, nombre, incremento o estado |
+
+Desactivar una tarifa conserva su historial.
 
 Un usuario autenticado crea una reserva con `POST /api/v1/reservations`, que queda en estado `pending`, enviando `space_id`, `vehicle_id`, `tariff_id`, `starts_at`, `ends_at` (fechas ISO 8601 con zona horaria) y `idempotency_key` (única por usuario). `GET /api/v1/reservations` lista sus reservas y `POST /api/v1/reservations/{reservation_id}/cancel` cancela una reserva `pending` o `confirmed`. El cálculo estimado suma la tarifa de reserva y el cobro por bloques configurados, redondeando cada fracción al siguiente bloque. La reserva conserva una copia de la tarifa y el estimado para que cambios futuros no alteren el precio histórico; el cobro final pertenece al flujo de salida/pago.
 
@@ -393,13 +418,26 @@ Un usuario autenticado crea una reserva con `POST /api/v1/reservations`, que que
 | `confirmed` | Confirmada por su dueño con `POST /api/v1/reservations/{reservation_id}/confirm` |
 | `cancelled` | Cancelada desde `pending` o `confirmed` |
 | `expired` | `pending` que superó su fecha límite de confirmación |
+| `completed` | `pending` o `confirmed` usada por su titular para ingresar al espacio (ver Sesiones) |
 
 - Confirmar solo funciona desde `pending` y solo para el dueño. Si la reserva no existe, no está pendiente, no es del usuario o ya venció, responde `404`.
 - Cancelar responde `404` si la reserva no existe, no es del usuario o ya no está `pending` ni `confirmed`.
 - Las reservas `pending` y `confirmed` bloquean el solapamiento de horarios en el mismo espacio.
 - La expiración es perezosa: no hay tareas en segundo plano. Al crear, listar o confirmar reservas, el servidor marca como `expired` las reservas `pending` vencidas y registra el evento `reservation.expired`.
 
-Las sesiones representan las estancias reales, independientemente de que exista una reserva. `POST /api/v1/sessions/entry` inicia una sesión con `parking_id`, `space_id`, `vehicle_id`, `tariff_id` e `idempotency_key`. El usuario solo puede ingresar un vehículo propio; manager/admin puede registrar ingresos operativos. La API valida sede, compatibilidad y tarifa activa, guarda una copia de la tarifa, marca el espacio ocupado y evita más de una sesión activa por espacio. `GET /api/v1/sessions` lista las sesiones del usuario; manager/admin puede consultar todas, filtrando por `parking_id` y `status` (`active` o `completed`).
+Las sesiones representan las estancias reales. `POST /api/v1/sessions/entry` inicia una sesión con `parking_id`, `space_id`, `vehicle_id`, `tariff_id` e `idempotency_key`, y acepta `reservation_id` opcional. El usuario solo puede ingresar un vehículo propio; manager/admin puede registrar ingresos operativos. La API valida sede, compatibilidad y tarifa activa, guarda una copia de la tarifa, marca el espacio ocupado y evita más de una sesión activa por espacio. `GET /api/v1/sessions` lista las sesiones del usuario; manager/admin puede consultar todas, filtrando por `parking_id` y `status` (`active` o `completed`).
+
+#### Ingreso con reserva
+
+Si el espacio está `reserved`, o si se envía `reservation_id`, solo puede ingresar el titular de una reserva `pending` o `confirmed` para ese espacio cuya ventana de retención contenga el momento actual. Sin `reservation_id`, el servidor busca esa reserva por usuario y espacio. Si no existe una reserva vigente, responde `409`:
+
+| Caso | Mensaje |
+|---|---|
+| Espacio `reserved` sin reserva vigente del usuario | `El espacio está reservado; solo puede ingresar el titular de una reserva vigente` |
+| `reservation_id` no vigente para ese espacio y usuario | `La reserva indicada no está vigente para este espacio y usuario` |
+| Espacio que no está `available` ni `reserved` (`occupied`, `out_of_service`) | `El espacio no está disponible` |
+
+Al ingresar con una reserva, esta pasa a `completed`, sale del ZSET de alertas y se registra el evento `reservation.completed`.
 
 `POST /api/v1/sessions/{session_id}/exit` cierra la sesión del usuario autenticado o permite que manager/admin registre la salida. El servidor calcula duración real en minutos y cobra bloques completos con `hourly_rate` y `billing_increment_minutes`, redondeando el importe a dos decimales. La sesión queda con `payment_status: pending` hasta que se registre su pago (ver Pagos). La salida libera el espacio e invalida la caché Redis de disponibilidad.
 
@@ -441,6 +479,8 @@ Los reportes se calculan con agregaciones de MongoDB (`$match`, `$group`, `$look
 
 `GET /api/v1/reports/revenue?date_from=...&date_to=...` devuelve, por sede y moneda, los ingresos (`revenue`), la cantidad de sesiones completadas y la duración promedio en minutos de las sesiones cuya salida ocurrió en el rango. `date_from` se incluye y `date_to` se excluye; ambas son fechas ISO 8601 y, si no traen zona horaria, se interpretan como UTC. `parking_id` es opcional. El índice `sessions_by_status_exit_date` respalda el filtro por estado y fecha de salida.
 
+`GET /api/v1/reports/occupancy-timeline` devuelve la ocupación por intervalos (`bucket=hour` o `bucket=day`, `hour` por defecto). Sin `start` ni `end`, el rango son las últimas 24 horas hasta el momento de la petición. Cada intervalo, incluidos los que no tienen sesiones (valor 0), indica `active_sessions` (sesiones que se solapan con él) y `occupancy_rate` (0 a 100, sobre los espacios en servicio actuales: total menos `out_of_service`, limitado a 100). El rango admite como máximo 744 intervalos; si se supera, responde `422`.
+
 Los reportes `peak-hours`, `sessions`, `reservations`, `parkings-comparison` y `users` aceptan `start` y `end` opcionales en ISO 8601 (`start` incluido, `end` excluido; sin zona horaria se interpretan como UTC) y responden `422` si `start` no es anterior a `end`. Las tasas son porcentajes de 0 a 100 y las horas están en UTC. Todos los reportes (incluidos `occupancy` y `revenue`) guardan su resultado en Redis como `smartpark:report:{nombre}:{parámetros}` durante `REDIS_REPORT_TTL_SECONDS` (60 segundos por defecto); sin Redis, el reporte se calcula en cada petición.
 
 | Endpoint | Parámetros | Filtra por | Campos principales |
@@ -449,11 +489,13 @@ Los reportes `peak-hours`, `sessions`, `reservations`, `parkings-comparison` y `
 | `GET /api/v1/reports/sessions` | `parking_id`, `start`, `end` | Entrada (`entry_at`) | Por sede: `total_sessions`, `completed_sessions`, `avg_duration_minutes`, `min_duration_minutes`, `max_duration_minutes` (duraciones solo de sesiones completadas) |
 | `GET /api/v1/reports/reservations` | `parking_id`, `start`, `end` | Inicio de la reserva (`starts_at`) | Por sede: `pending`, `confirmed`, `cancelled`, `expired`, `completed` |
 | `GET /api/v1/reports/parkings-comparison` | `start`, `end` | Entrada (`entry_at`) | Por sede: `revenue` (sesiones completadas), `sessions_count`, `occupancy_rate` actual (no histórica); ordenado por ingresos |
+| `GET /api/v1/reports/occupancy-timeline` | `parking_id`, `start`, `end`, `bucket` (`hour` o `day`) | Solapamiento de sesiones con cada intervalo | Por intervalo: `bucket_start`, `active_sessions`, `occupancy_rate`; orden cronológico |
 | `GET /api/v1/reports/users` | `parking_id`, `start`, `end`, `limit` (1-100, 20 por defecto) | Sesiones por `entry_at`, reservas por `starts_at` | Por usuario: `user_name`, `sessions_count`, `total_spent`, `avg_duration_minutes`, `reservations_count`, `cancelled_reservations`, `cancellation_rate` (%); ordenado por `total_spent` descendente |
 
 Notas:
 
-- `completed` en reservas siempre es `0` hoy, porque ningún flujo asigna ese estado.
+- `completed` en reservas cuenta las reservas usadas al ingresar al espacio (ver Sesiones).
+- `occupancy-timeline` sin `end` calcula el rango con la hora de cada petición, así que la clave de caché cambia en cada llamada y el resultado no se reutiliza. Con `end` explícito, la caché sí se aprovecha.
 - `/reports/revenue` filtra por fecha de salida (`exit_at`); `parkings-comparison` y `users` usan la fecha de entrada y suman importes sin separar por moneda.
 
 ## 🔔 Alertas
@@ -482,16 +524,66 @@ Filtros: `parking_id`, `type`, `start` (incluido), `end` (excluido) y `limit` (1
 | `reservation.cancelled` | id de la reserva | `{}` |
 | `reservation.expired` | id de la reserva | `starts_before` |
 | `payment.registered` | id del pago | `session_id`, `amount`, `method` |
+| `reservation.completed` | id de la reserva | `session_id`, `space_id` |
 
 Los eventos se registran en la misma operación. Si su escritura falla, el error queda en el log y la operación de negocio no falla.
 
 ## 🖥️ Interfaz web
 
-Con la API en ejecución, abre `http://localhost:8000/app`. Con Docker Compose, la API también queda en el puerto 8000. La interfaz es una SPA estática en `frontend/`: no tiene paso de compilación ni dependencias nuevas.
+La interfaz es una SPA en React + Vite, ubicada en `frontend/`. Todos sus textos están en español.
 
-Cubre el inicio de sesión, sedes y disponibilidad, vehículos, reservas (crear, confirmar, cancelar), sesiones (entrada, salida y pago) y, para `manager` y `admin`, reportes, alertas y eventos.
+Cubre el inicio de sesión, sedes y disponibilidad, vehículos, reservas (crear, confirmar, cancelar), sesiones (entrada, salida y pago) y, para `manager` y `admin`, reportes, alertas y eventos. Los reportes incluyen gráficas: línea de ocupación por horario, mapa de calor de horas pico y barras de ingresos y comparativos.
 
 Cada usuario registra y lista sus propios vehículos desde la sección "Mis vehículos" y luego los usa para reservar o registrar entradas.
+
+### Desarrollo
+
+Con la API en ejecución en `http://localhost:8000`:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Vite muestra la URL local (por defecto `http://localhost:5173`) y redirige las peticiones `/api` a `http://localhost:8000`.
+
+### Producción
+
+```bash
+cd frontend
+npm run build
+```
+
+El build genera `frontend/dist`. FastAPI sirve esa carpeta en `http://localhost:8000/app` solo si existe al iniciar la aplicación. Con Docker, el `Dockerfile` construye el frontend automáticamente en una etapa de Node.
+
+## 🎭 Simulador de entradas y salidas
+
+`scripts/simulator.py` genera entradas, salidas y, opcionalmente, reservas y pagos a través de la API HTTP, para demos y datos de prueba.
+
+```bash
+python scripts/simulator.py --base-url http://localhost:8000 --email <admin> --password <clave> --rate 2 --duration 30 --pay
+```
+
+| Opción | Descripción |
+|---|---|
+| `--email`, `--password` | Cuenta `admin` o `manager` (obligatoria) |
+| `--base-url` | URL de la API (`http://localhost:8000` por defecto) |
+| `--parking-id` | Sede a usar; por defecto, la sede del simulador o la primera |
+| `--rate` | Eventos por segundo (2 por defecto) |
+| `--duration` | Duración en segundos (300 por defecto) |
+| `--max-stay-minutes` | Estancia máxima antes de forzar la salida (120 por defecto) |
+| `--reservations` | Crea también reservas |
+| `--pay` | Registra pagos de las sesiones cerradas |
+| `--seed` | Semilla del generador aleatorio (42 por defecto) |
+| `--setup` | Crea los datos de demo que falten antes de simular; requiere cuenta `admin` |
+
+Notas:
+
+- Las cuentas de demo (`sim.userNN@smartpark-sim.com`) usan una contraseña fija definida en el script. Son solo para demos locales.
+- `--max-stay-minutes` se mide con el reloj real, no con un tiempo simulado.
+- Con PostgreSQL, los pagos responden `501`; el simulador deja de intentar pagar esas sesiones.
+- El script requiere `httpx`, incluido en `requirements.txt`.
 
 ## ⚡ Pruebas de performance
 
@@ -508,8 +600,8 @@ La comparación de tiempos entre PostgreSQL, MongoDB sin Redis y MongoDB con Red
 
 ## ⚠️ Limitaciones conocidas
 
-- La expiración de reservas es perezosa, como se describe en el ciclo de vida; no hay tareas programadas.
-- Ningún flujo asigna el estado `completed` a una reserva.
+- La expiración de reservas y la reserva automática de espacios son perezosas; no hay tareas programadas. Un estado puede quedar desfasado hasta la siguiente operación que lo sincronice.
+- Sin `end`, la caché de `occupancy-timeline` no se reutiliza (ver Reportes).
 - Un reintento de pago con la misma clave responde `409` y no devuelve el pago original.
 - Con Redis, un ZSET de alertas vacío no se completa con MongoDB.
 - Los importes de `parkings-comparison` y `users` no se separan por moneda.
