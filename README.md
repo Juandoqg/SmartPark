@@ -382,7 +382,7 @@ MongoDB y PostgreSQL conservan los datos persistentes mediante repositorios espe
 
 ### Reportes
 
-Los reportes se calculan con agregaciones de MongoDB (`$match`, `$group`, `$lookup`, `$project`, `$sort`) y requieren rol `manager` o `admin`. Solo están disponibles con `DATABASE_BACKEND=mongodb`; con PostgreSQL responden `501`.
+Los reportes requieren rol `manager` o `admin`. MongoDB los calcula con agregaciones y PostgreSQL con consultas SQL agrupadas; ambos backends devuelven la misma estructura.
 
 `GET /api/v1/reports/occupancy` devuelve, por sede, el total de espacios, la cantidad en cada estado (`available`, `occupied`, `reserved`, `out_of_service`) y `occupancy_rate`: el porcentaje de espacios ocupados sobre los que están en servicio. El parámetro opcional `parking_id` limita el resultado a una sede.
 

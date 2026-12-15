@@ -13,6 +13,8 @@ def _row(row):
     for key in ("id", "parking_id", "space_id", "user_id", "vehicle_id", "tariff_id"):
         if item.get(key) is not None:
             item[key] = str(item[key])
+    if isinstance(item.get("tariff_snapshot"), str):
+        item["tariff_snapshot"] = json.loads(item["tariff_snapshot"])
     return item
 
 
@@ -36,11 +38,12 @@ class PostgresReservationRepository(ReservationRepository):
                     AND starts_at < $3 AND ends_at > $2)""", as_uuid(data["space_id"]), data["starts_at"], data["ends_at"]):
                     raise RepositoryConflictError("El espacio ya está reservado en ese horario")
                 row = await conn.fetchrow("""INSERT INTO reservations
-                    (id, parking_id, space_id, user_id, vehicle_id, tariff_id, tariff_snapshot, estimated_total,
+                    (id, parking_id, space_id, user_id, created_by, vehicle_id, tariff_id, tariff_snapshot, estimated_total,
                      starts_at, ends_at, status, idempotency_key, request_fingerprint)
-                    VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13) RETURNING *""",
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14) RETURNING *""",
                     uuid4(), as_uuid(data["parking_id"]), as_uuid(data["space_id"]), as_uuid(data["user_id"]),
-                    as_uuid(data["vehicle_id"]), as_uuid(data["tariff_id"]), json.dumps(data["tariff_snapshot"], default=str),
+                    as_uuid(data["created_by"]), as_uuid(data["vehicle_id"]), as_uuid(data["tariff_id"]),
+                    json.dumps(data["tariff_snapshot"], default=str),
                     data["estimated_total"], data["starts_at"], data["ends_at"], data["status"],
                     data["idempotency_key"], data["request_fingerprint"])
         return _row(row)

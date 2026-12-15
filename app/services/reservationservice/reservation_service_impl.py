@@ -49,6 +49,7 @@ class ReservationServiceImpl(ReservationService):
             try:
                 return await self.reservation_repository.create({
                     "parking_id": space["parking_id"], "space_id": data.space_id, "user_id": user["id"],
+                    "created_by": user["id"],
                     "vehicle_id": data.vehicle_id, "tariff_id": data.tariff_id,
                     "tariff_snapshot": {k: tariff[k] for k in ("name", "vehicle_type", "currency", "hourly_rate", "reservation_rate", "billing_increment_minutes")},
                     "estimated_total": total, "starts_at": data.starts_at, "ends_at": data.ends_at,

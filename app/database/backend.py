@@ -39,6 +39,7 @@ class PostgresBackend:
         from app.repositories.tariffs.postgres_tariff_repository import PostgresTariffRepository
         from app.repositories.reservations.postgres_reservation_repository import PostgresReservationRepository
         from app.repositories.parking_sessions.postgres_parking_session_repository import PostgresParkingSessionRepository
+        from app.repositories.reports.postgres_report_repository import PostgresReportRepository
 
         await PostgresDB.connect()
         self.user_repository = PostgresUserRepository()
@@ -48,8 +49,7 @@ class PostgresBackend:
         self.tariff_repository = PostgresTariffRepository()
         self.reservation_repository = PostgresReservationRepository()
         self.parking_session_repository = PostgresParkingSessionRepository()
-        # Reports are implemented as MongoDB aggregations only.
-        self.report_repository = None
+        self.report_repository = PostgresReportRepository()
 
     async def close(self):
         from app.database.postgres import PostgresDB
