@@ -1,3 +1,7 @@
+import asyncio
+import random
+import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from bson import ObjectId
 from bson.decimal128 import Decimal128
@@ -6,6 +10,10 @@ from pymongo.errors import DuplicateKeyError
 from app.database.mongodb import MongoDB
 from app.repositories.ports import RepositoryConflictError
 from app.repositories.reservations.reservation_repository import ReservationRepository
+
+# A crashed holder frees the space when its lock expires; a waiter gives up before that.
+SPACE_LOCK_TTL_SECONDS = 15
+SPACE_LOCK_WAIT_SECONDS = 5
 
 
 def _id(value):
@@ -18,6 +26,38 @@ class MongoReservationRepository(ReservationRepository):
     @staticmethod
     def collection():
         return MongoDB.get_database()["reservations"]
+
+    @staticmethod
+    def locks():
+        return MongoDB.get_database()["space_locks"]
+
+    @asynccontextmanager
+    async def _space_lock(self, space_id):
+        """Serialize reservations of one space (the MongoDB counterpart of Postgres' advisory lock).
+
+        The lock document's `_id` is the space, so the unique `_id` index lets a single writer in,
+        with or without Redis and across several backend instances.
+        """
+        token = ObjectId()
+        deadline = time.monotonic() + SPACE_LOCK_WAIT_SECONDS
+        while True:
+            now = datetime.now(timezone.utc)
+            try:
+                # Matches only an expired lock; a live one makes the upsert collide on `_id`.
+                await self.locks().update_one(
+                    {"_id": space_id, "expires_at": {"$lte": now}},
+                    {"$set": {"token": token, "expires_at": now + timedelta(seconds=SPACE_LOCK_TTL_SECONDS)}},
+                    upsert=True)
+                break
+            except DuplicateKeyError as exc:
+                if time.monotonic() >= deadline:
+                    raise RepositoryConflictError(
+                        "Hay otra operación reservando este espacio; intenta de nuevo") from exc
+                await asyncio.sleep(random.uniform(0.01, 0.05))
+        try:
+            yield
+        finally:
+            await self.locks().delete_one({"_id": space_id, "token": token})
 
     @staticmethod
     def serialize(item):
@@ -48,10 +88,14 @@ class MongoReservationRepository(ReservationRepository):
         values["estimated_total"] = Decimal128(str(values["estimated_total"]))
         values["tariff_snapshot"] = {key: Decimal128(str(value)) if key in {"hourly_rate", "reservation_rate"} else value
                                       for key, value in values["tariff_snapshot"].items()}
-        try:
-            result = await self.collection().insert_one(values)
-        except DuplicateKeyError as exc:
-            raise RepositoryConflictError("Ya existe una reserva con esta clave de idempotencia") from exc
+        # Checking and inserting under the lock keeps two overlapping requests from both passing the check.
+        async with self._space_lock(values["space_id"]):
+            if await self.has_overlap(data["space_id"], data["starts_at"], data["ends_at"]):
+                raise RepositoryConflictError("El espacio ya está reservado en ese horario")
+            try:
+                result = await self.collection().insert_one(values)
+            except DuplicateKeyError as exc:
+                raise RepositoryConflictError("Ya existe una reserva con esta clave de idempotencia") from exc
         return self.serialize({"_id": result.inserted_id, **values})
 
     async def find_by_user(self, user_id):

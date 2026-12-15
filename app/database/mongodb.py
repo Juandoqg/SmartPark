@@ -18,7 +18,7 @@ class MongoDB:
     @classmethod
     async def create_collections(cls):
         existing = await cls.database.list_collection_names()
-        for name in ("users", "vehicles", "parkings", "parking_spaces", "tariffs", "reservations", "parking_sessions", "payments", "parking_events"):
+        for name in ("users", "vehicles", "parkings", "parking_spaces", "tariffs", "reservations", "parking_sessions", "payments", "parking_events", "space_locks"):
             if name not in existing:
                 await cls.database.create_collection(name)
         await cls.migrate_parking_zones()
@@ -101,6 +101,8 @@ class MongoDB:
         await cls.database["parking_events"].create_index(
             [("type", 1), ("created_at", -1)], name="events_by_type_created"
         )
+        # Housekeeping only: an expired lock can be taken over before MongoDB's TTL monitor removes it.
+        await cls.database["space_locks"].create_index("expires_at", expireAfterSeconds=0, name="expire_space_locks")
 
     @classmethod
     async def migrate_parking_zones(cls):

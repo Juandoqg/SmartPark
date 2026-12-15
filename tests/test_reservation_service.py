@@ -241,13 +241,58 @@ async def test_mongo_reservation_create_translates_duplicate_key_to_conflict(mon
     from app.repositories.ports import RepositoryConflictError
     from app.repositories.reservations import mongo_reservation_repository as module
 
-    collection = AsyncMock()
+    collection, locks = AsyncMock(), AsyncMock()
+    collection.find_one.return_value = None  # no overlapping reservation
     collection.insert_one.side_effect = DuplicateKeyError("E11000 duplicate key")
     repository = module.MongoReservationRepository()
     monkeypatch.setattr(repository, "collection", lambda: collection)
-    oid = "a" * 24
-    data = {"parking_id": oid, "space_id": oid, "user_id": oid, "vehicle_id": oid, "tariff_id": oid,
-            "estimated_total": "1000.00", "tariff_snapshot": {"hourly_rate": "1000.00", "reservation_rate": "0"}}
+    monkeypatch.setattr(repository, "locks", lambda: locks)
 
     with pytest.raises(RepositoryConflictError):
-        await repository.create(data)
+        await repository.create(_mongo_reservation())
+    locks.delete_one.assert_awaited_once()  # the lock is released after a failure too
+
+
+def _mongo_reservation():
+    oid = "a" * 24
+    start = datetime.now(timezone.utc) + timedelta(hours=1)
+    return {"parking_id": oid, "space_id": oid, "user_id": oid, "vehicle_id": oid, "tariff_id": oid,
+            "starts_at": start, "ends_at": start + timedelta(hours=1),
+            "estimated_total": "1000.00", "tariff_snapshot": {"hourly_rate": "1000.00", "reservation_rate": "0"}}
+
+
+@pytest.mark.asyncio
+async def test_mongo_reservation_create_rechecks_overlap_under_the_lock(monkeypatch):
+    from app.repositories.ports import RepositoryConflictError
+    from app.repositories.reservations import mongo_reservation_repository as module
+
+    collection, locks = AsyncMock(), AsyncMock()
+    collection.find_one.return_value = {"_id": "another reservation"}
+    repository = module.MongoReservationRepository()
+    monkeypatch.setattr(repository, "collection", lambda: collection)
+    monkeypatch.setattr(repository, "locks", lambda: locks)
+
+    with pytest.raises(RepositoryConflictError, match="ya está reservado"):
+        await repository.create(_mongo_reservation())
+    collection.insert_one.assert_not_awaited()
+    locks.delete_one.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_mongo_reservation_create_gives_up_when_the_space_stays_locked(monkeypatch):
+    from pymongo.errors import DuplicateKeyError
+
+    from app.repositories.ports import RepositoryConflictError
+    from app.repositories.reservations import mongo_reservation_repository as module
+
+    collection, locks = AsyncMock(), AsyncMock()
+    locks.update_one.side_effect = DuplicateKeyError("E11000 duplicate key")
+    repository = module.MongoReservationRepository()
+    monkeypatch.setattr(module, "SPACE_LOCK_WAIT_SECONDS", 0)
+    monkeypatch.setattr(repository, "collection", lambda: collection)
+    monkeypatch.setattr(repository, "locks", lambda: locks)
+
+    with pytest.raises(RepositoryConflictError, match="intenta de nuevo"):
+        await repository.create(_mongo_reservation())
+    collection.insert_one.assert_not_awaited()
+    locks.delete_one.assert_not_awaited()  # it never held the lock

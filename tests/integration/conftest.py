@@ -89,6 +89,7 @@ def integration_stack():
 
     previous = {key: os.environ.get(key) for key in (
         "JWT_SECRET_KEY", "ADMIN_EMAIL", "MONGODB_URL", "MONGODB_DATABASE", "POSTGRES_URL", "REDIS_ENABLED", "REDIS_URL",
+        "REDIS_AVAILABILITY_TTL_SECONDS",
     )}
     started = []
     try:
@@ -115,6 +116,7 @@ def integration_stack():
             "POSTGRES_URL": f"postgresql://postgres:{PG_PASSWORD}@127.0.0.1:{pg_port}/{pg_db}",
             "REDIS_ENABLED": "true",
             "REDIS_URL": f"redis://127.0.0.1:{redis_port}/0",
+            "REDIS_AVAILABILITY_TTL_SECONDS": "30",  # the tests must not depend on the developer's .env
         })
         yield
     finally:
