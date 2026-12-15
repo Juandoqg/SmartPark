@@ -167,6 +167,7 @@ class PostgresDB:
             await connection.execute("ALTER TABLE reservations ALTER COLUMN status SET DEFAULT 'pending'")
             await connection.execute("CREATE INDEX IF NOT EXISTS reservations_by_space_time_status ON reservations(space_id, starts_at, ends_at, status)")
             await connection.execute("CREATE INDEX IF NOT EXISTS reservations_by_user_date ON reservations(user_id, starts_at DESC)")
+            await connection.execute("CREATE INDEX IF NOT EXISTS reservations_by_status_start ON reservations(status, starts_at)")
             await connection.execute("""
                 CREATE TABLE IF NOT EXISTS parking_sessions (
                     id UUID PRIMARY KEY,

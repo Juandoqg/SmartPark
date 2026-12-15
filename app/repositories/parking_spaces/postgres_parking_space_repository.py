@@ -73,6 +73,8 @@ class PostgresParkingSpaceRepository(ParkingSpaceRepository):
 
     @translate_constraint_errors
     async def update(self, space_id: str, data: dict):
+        # updated_at is always set by the SQL below (NOW()), so the service's value is ignored.
+        data = {field: value for field, value in data.items() if field != "updated_at"}
         if not data:
             return await self.find_by_id(space_id)
         allowed = {"zone_id", "zone_name", "space_code", "allowed_vehicle_types", "status"}
