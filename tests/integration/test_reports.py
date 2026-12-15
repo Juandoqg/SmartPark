@@ -115,7 +115,8 @@ def test_user_behaviour_report_is_sorted_by_spend_with_cancellation_rate(api, ba
         ok(exit_session(api, heavy["token"], session["id"]))
     kept = ok(reserve(api, heavy["token"], parking, parking.spaces[2], heavy_vehicles[0]), 201).json()
     cancelled = ok(reserve(api, heavy["token"], parking, parking.spaces[3], heavy_vehicles[1]), 201).json()
-    ok(api.post(f"{PREFIX}/reservations/{cancelled['id']}/cancel", headers=auth(heavy["token"])))
+    ok(api.post(f"{PREFIX}/reservations/{cancelled['id']}/cancel", headers=auth(heavy["token"]),
+                json={"reason": "Cambio de planes"}))
     # Light user: one stay, no reservations.
     session = _stay(api, light, parking, parking.spaces[0], light_vehicle)
     ok(exit_session(api, light["token"], session["id"]))
@@ -132,6 +133,96 @@ def test_user_behaviour_report_is_sorted_by_spend_with_cancellation_rate(api, ba
     assert float(users[1]["total_spent"]) == 3500.0
     assert users[1]["reservations_count"] == 0
     assert users[1]["cancellation_rate"] == 0
+
+
+def test_money_reports_never_sum_different_currencies(api, backend, staff):
+    if backend != "mongodb":
+        pytest.skip("reports are MongoDB-only")
+    parking = create_parking(api, staff, spaces=3)
+    usd_tariff = ok(api.post(f"{PREFIX}/tariffs", headers=auth(staff["manager"]), json={
+        "parking_id": parking.id, "name": "Carro hora USD", "vehicle_type": "carro",
+        "currency": "USD", "hourly_rate": "10.00", "billing_increment_minutes": 60,
+    }), 201).json()
+    owner = create_user(api)
+    cop_vehicle, usd_vehicle = create_vehicle(api, owner), create_vehicle(api, owner)
+
+    # One 30-minute stay per currency: one billing block each -> 3500 COP and 10 USD.
+    cop = _stay(api, owner, parking, parking.spaces[0], cop_vehicle, age_minutes=30)
+    ok(exit_session(api, owner["token"], cop["id"]))
+    usd = ok(enter(api, owner["token"], parking, parking.spaces[1], usd_vehicle,
+                   tariff_id=usd_tariff["id"]), 201).json()
+    set_fields("mongodb", "parking_sessions", usd["id"], entry_at=utc_now() - timedelta(minutes=30))
+    ok(exit_session(api, owner["token"], usd["id"]))
+
+    comparison = ok(_report(api, staff, "parkings-comparison")).json()
+    rows = sorted((row for row in comparison if row["parking_id"] == parking.id), key=lambda row: row["currency"])
+    assert [(row["currency"], float(row["revenue"]), row["sessions_count"]) for row in rows] == [
+        ("COP", 3500.0, 1), ("USD", 10.0, 1)]
+    assert all(row["occupancy_rate"] == rows[0]["occupancy_rate"] for row in rows)
+
+    users = ok(_report(api, staff, "users", parking_id=parking.id)).json()
+    spent = sorted((row for row in users if row["user_id"] == owner["id"]), key=lambda row: row["currency"])
+    assert [(row["currency"], float(row["total_spent"])) for row in spent] == [("COP", 3500.0), ("USD", 10.0)]
+
+
+def test_user_with_only_reservations_appears_with_null_currency_row(api, backend, staff):
+    if backend != "mongodb":
+        pytest.skip("reports are MongoDB-only")
+    parking = create_parking(api, staff, spaces=2)
+    owner = create_user(api)
+    reserved = ok(reserve(api, owner["token"], parking, parking.spaces[0], create_vehicle(api, owner)), 201).json()
+    assert reserved["status"] == "pending"
+
+    users = ok(_report(api, staff, "users", parking_id=parking.id)).json()
+
+    rows = [row for row in users if row["user_id"] == owner["id"]]
+    assert len(rows) == 1
+    assert rows[0]["currency"] is None
+    assert float(rows[0]["total_spent"]) == 0
+    assert rows[0]["sessions_count"] == 0
+    assert rows[0]["avg_duration_minutes"] is None
+    assert rows[0]["reservations_count"] == 1
+
+
+def test_users_limit_counts_users_and_returns_every_currency_row(api, backend, staff):
+    if backend != "mongodb":
+        pytest.skip("reports are MongoDB-only")
+    parking = create_parking(api, staff, spaces=3)
+    usd_tariff = ok(api.post(f"{PREFIX}/tariffs", headers=auth(staff["manager"]), json={
+        "parking_id": parking.id, "name": "Carro hora USD", "vehicle_type": "carro",
+        "currency": "USD", "hourly_rate": "10.00", "billing_increment_minutes": 60,
+    }), 201).json()
+    owner = create_user(api)
+    cop_vehicle, usd_vehicle = create_vehicle(api, owner), create_vehicle(api, owner)
+    cop = _stay(api, owner, parking, parking.spaces[0], cop_vehicle, age_minutes=30)
+    ok(exit_session(api, owner["token"], cop["id"]))
+    usd = ok(enter(api, owner["token"], parking, parking.spaces[1], usd_vehicle,
+                   tariff_id=usd_tariff["id"]), 201).json()
+    set_fields("mongodb", "parking_sessions", usd["id"], entry_at=utc_now() - timedelta(minutes=30))
+    ok(exit_session(api, owner["token"], usd["id"]))
+
+    users = ok(_report(api, staff, "users", parking_id=parking.id, limit=1)).json()
+
+    assert {row["user_id"] for row in users} == {owner["id"]}
+    assert sorted(row["currency"] for row in users) == ["COP", "USD"]
+
+
+def test_reservations_report_counts_no_show_and_legacy_expired_as_no_show(api, backend, staff):
+    if backend != "mongodb":
+        pytest.skip("reports are MongoDB-only")
+    parking = create_parking(api, staff, spaces=3)
+    owner = create_user(api)
+    vehicles = [create_vehicle(api, owner) for _ in range(2)]
+    missed = ok(reserve(api, owner["token"], parking, parking.spaces[0], vehicles[0]), 201).json()
+    legacy = ok(reserve(api, owner["token"], parking, parking.spaces[1], vehicles[1]), 201).json()
+    set_fields("mongodb", "reservations", missed["id"], status="no_show")
+    set_fields("mongodb", "reservations", legacy["id"], status="expired")
+
+    rows = ok(_report(api, staff, "reservations", parking_id=parking.id)).json()
+
+    assert len(rows) == 1
+    assert rows[0]["no_show"] == 2
+    assert "expired" not in rows[0]
 
 
 def test_occupancy_and_timeline_reports_count_overlapping_sessions(api, backend, staff):
