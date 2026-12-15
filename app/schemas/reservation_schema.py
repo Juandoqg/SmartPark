@@ -29,6 +29,11 @@ class ReservationCreate(BaseModel):
         return self
 
 
+class ReservationCancel(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    reason: str = Field(min_length=3, max_length=200)
+
+
 class ReservationResponse(BaseModel):
     id: str
     parking_id: str
@@ -43,3 +48,8 @@ class ReservationResponse(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+    cancelled_by: str | None = None
+    cancelled_at: datetime | None = None
+    cancellation_reason: str | None = None
+    resolved_at: datetime | None = None
+    session_id: str | None = None

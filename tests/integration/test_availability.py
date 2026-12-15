@@ -37,7 +37,8 @@ def test_space_is_held_during_the_reservation_window_and_released_on_cancel(api,
     assert space_status(api, staff, parking.spaces[0]) == "reserved"
     assert available_count(api, staff, parking) == 1
 
-    ok(api.post(f"{PREFIX}/reservations/{created['id']}/cancel", headers=auth(owner["token"])))
+    ok(api.post(f"{PREFIX}/reservations/{created['id']}/cancel", headers=auth(owner["token"]),
+                json={"reason": "Cambio de planes"}))
     assert space_status(api, staff, parking.spaces[0]) == "available"
     assert available_count(api, staff, parking) == 2
 

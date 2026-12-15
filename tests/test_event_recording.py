@@ -61,7 +61,7 @@ def reservation_service(event_repository=None):
     reservations = AsyncMock()
     reservations.find_by_idempotency_key.return_value = None
     reservations.has_overlap.return_value = False
-    reservations.expire_overdue.return_value = []
+    reservations.resolve_no_shows.return_value = []
     reservations.create.side_effect = lambda data: {"id": "r1", **data}
     reservations.confirm.return_value = {"id": "r1", "parking_id": "p1", "status": "confirmed"}
     reservations.cancel.return_value = {"id": "r1", "parking_id": "p1", "status": "cancelled"}
@@ -87,6 +87,7 @@ def payment_service(event_repository=None):
     sessions = AsyncMock()
     sessions.find_by_id.return_value = session
     payments = AsyncMock()
+    payments.find_by_idempotency_key.return_value = None
     payments.create.side_effect = lambda data: {"id": "pay1", **data}
     return PaymentServiceImpl(sessions, payments, event_repository=event_repository)
 
@@ -183,7 +184,7 @@ async def test_reservation_cancel_records_reservation_cancelled_event():
     events = AsyncMock()
     service, _ = reservation_service(events)
 
-    await service.cancel("r1", USER)
+    await service.cancel("r1", USER, "Cambio de planes")
 
     event = recorded(events)
     assert event["type"] == "reservation.cancelled"
@@ -191,22 +192,22 @@ async def test_reservation_cancel_records_reservation_cancelled_event():
 
 
 @pytest.mark.asyncio
-async def test_reservation_expiry_records_one_event_per_expired_id():
+async def test_reservation_no_show_records_one_event_per_resolved_id():
     events = AsyncMock()
     service, reservations = reservation_service(events)
-    reservations.expire_overdue.return_value = [
+    reservations.resolve_no_shows.return_value = [
         {"id": "r1", "parking_id": "p1", "user_id": "u1"},
         {"id": "r2", "parking_id": "p2", "user_id": "u2"},
     ]
 
-    await service.expire_overdue()
+    await service.resolve_no_shows()
 
     assert events.record.await_count == 2
     first, second = (call.args[0] for call in events.record.await_args_list)
     assert (first["type"], first["entity_id"], first["parking_id"], first["user_id"]) == (
-        "reservation.expired", "r1", "p1", "u1")
+        "reservation.no_show", "r1", "p1", "u1")
     assert (second["type"], second["entity_id"], second["parking_id"], second["user_id"]) == (
-        "reservation.expired", "r2", "p2", "u2")
+        "reservation.no_show", "r2", "p2", "u2")
 
 
 @pytest.mark.asyncio

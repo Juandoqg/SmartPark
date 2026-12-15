@@ -10,7 +10,7 @@ def _row(row):
     if row is None:
         return None
     item = dict(row)
-    for key in ("id", "parking_id", "space_id", "user_id", "vehicle_id", "tariff_id"):
+    for key in ("id", "parking_id", "space_id", "user_id", "vehicle_id", "tariff_id", "cancelled_by", "session_id"):
         if item.get(key) is not None:
             item[key] = str(item[key])
     if isinstance(item.get("tariff_snapshot"), str):
@@ -54,10 +54,12 @@ class PostgresReservationRepository(ReservationRepository):
             rows = await conn.fetch("SELECT * FROM reservations WHERE user_id=$1 ORDER BY starts_at DESC", as_uuid(user_id))
         return [_row(row) for row in rows]
 
-    async def cancel(self, reservation_id, user_id):
+    async def cancel(self, reservation_id, cancelled_by, reason, owner_id=None):
         async with PostgresDB.get_pool().acquire() as conn:
-            row = await conn.fetchrow("""UPDATE reservations SET status='cancelled', updated_at=NOW()
-                WHERE id=$1 AND user_id=$2 AND status IN ('pending','confirmed') RETURNING *""", as_uuid(reservation_id), as_uuid(user_id))
+            row = await conn.fetchrow("""UPDATE reservations SET status='cancelled', cancelled_by=$2, cancelled_at=NOW(),
+                cancellation_reason=$3, updated_at=NOW()
+                WHERE id=$1 AND ($4::uuid IS NULL OR user_id=$4) AND status IN ('pending','confirmed') RETURNING *""",
+                as_uuid(reservation_id), as_uuid(cancelled_by), reason, as_uuid(owner_id) if owner_id is not None else None)
         return _row(row)
 
     async def confirm(self, reservation_id, user_id):
@@ -79,15 +81,16 @@ class PostgresReservationRepository(ReservationRepository):
                 AND (status='confirmed' OR starts_at >= $5){id_clause} LIMIT 1""", *values)
         return _row(row)
 
-    async def mark_completed(self, reservation_id):
+    async def mark_completed(self, reservation_id, session_id):
         async with PostgresDB.get_pool().acquire() as conn:
-            row = await conn.fetchrow("""UPDATE reservations SET status='completed', updated_at=NOW()
-                WHERE id=$1 AND status IN ('pending','confirmed') RETURNING *""", as_uuid(reservation_id))
+            row = await conn.fetchrow("""UPDATE reservations SET status='completed', session_id=$2, resolved_at=NOW(), updated_at=NOW()
+                WHERE id=$1 AND status IN ('pending','confirmed') RETURNING *""", as_uuid(reservation_id), as_uuid(session_id))
         return _row(row)
 
-    async def expire_overdue(self, starts_before):
+    async def resolve_no_shows(self, now, grace_minutes):
         async with PostgresDB.get_pool().acquire() as conn:
-            rows = await conn.fetch("""UPDATE reservations SET status='expired', updated_at=NOW()
-                WHERE status='pending' AND starts_at < $1 RETURNING id, parking_id, user_id""", starts_before)
+            rows = await conn.fetch("""UPDATE reservations SET status='no_show', resolved_at=$1, updated_at=$1
+                WHERE (status='confirmed' AND ends_at <= $1) OR (status='pending' AND starts_at < $2)
+                RETURNING id, parking_id, user_id""", now, now - timedelta(minutes=grace_minutes))
         return [{"id": str(row["id"]), "parking_id": str(row["parking_id"]), "user_id": str(row["user_id"])}
                 for row in rows]

@@ -22,7 +22,7 @@ class MongoReservationRepository(ReservationRepository):
         if item is None:
             return None
         item["id"] = str(item.pop("_id"))
-        for key in ("parking_id", "space_id", "user_id", "vehicle_id", "tariff_id"):
+        for key in ("parking_id", "space_id", "user_id", "vehicle_id", "tariff_id", "cancelled_by", "session_id"):
             if isinstance(item.get(key), ObjectId):
                 item[key] = str(item[key])
         if isinstance(item.get("estimated_total"), Decimal128):
@@ -52,11 +52,16 @@ class MongoReservationRepository(ReservationRepository):
     async def find_by_user(self, user_id):
         return [self.serialize(x) async for x in self.collection().find({"user_id": _id(user_id)}).sort("starts_at", -1)]
 
-    async def cancel(self, reservation_id, user_id):
+    async def cancel(self, reservation_id, cancelled_by, reason, owner_id=None):
         # Only a pending/confirmed reservation can be cancelled; a repeat cancel returns None (404), like Postgres.
+        query = {"_id": _id(reservation_id), "status": {"$in": ["pending", "confirmed"]}}
+        if owner_id is not None:
+            query["user_id"] = _id(owner_id)
+        now = datetime.now(timezone.utc)
         item = await self.collection().find_one_and_update(
-            {"_id": _id(reservation_id), "user_id": _id(user_id), "status": {"$in": ["pending", "confirmed"]}},
-            {"$set": {"status": "cancelled", "updated_at": datetime.now(timezone.utc)}},
+            query,
+            {"$set": {"status": "cancelled", "cancelled_by": _id(cancelled_by), "cancelled_at": now,
+                      "cancellation_reason": reason, "updated_at": now}},
             return_document=ReturnDocument.AFTER)
         return self.serialize(item)
 
@@ -77,18 +82,24 @@ class MongoReservationRepository(ReservationRepository):
             query["_id"] = _id(reservation_id)
         return self.serialize(await self.collection().find_one(query))
 
-    async def mark_completed(self, reservation_id):
+    async def mark_completed(self, reservation_id, session_id):
+        now = datetime.now(timezone.utc)
         item = await self.collection().find_one_and_update(
             {"_id": _id(reservation_id), "status": {"$in": ["pending", "confirmed"]}},
-            {"$set": {"status": "completed", "updated_at": datetime.now(timezone.utc)}},
+            {"$set": {"status": "completed", "session_id": _id(session_id), "resolved_at": now, "updated_at": now}},
             return_document=ReturnDocument.AFTER)
         return self.serialize(item)
 
-    async def expire_overdue(self, starts_before):
-        query = {"status": "pending", "starts_at": {"$lt": starts_before}}
-        docs = [doc async for doc in self.collection().find(query, {"_id": 1, "parking_id": 1, "user_id": 1})]
+    async def resolve_no_shows(self, now, grace_minutes):
+        unused = {"$or": [
+            {"status": "confirmed", "ends_at": {"$lte": now}},
+            {"status": "pending", "starts_at": {"$lt": now - timedelta(minutes=grace_minutes)}},
+        ]}
+        docs = [doc async for doc in self.collection().find(unused, {"_id": 1, "parking_id": 1, "user_id": 1})]
         if docs:
-            await self.collection().update_many({"_id": {"$in": [doc["_id"] for doc in docs]}, "status": "pending"},
-                {"$set": {"status": "expired", "updated_at": datetime.now(timezone.utc)}})
+            # Re-checking the conditions keeps the update idempotent: a resolved reservation no longer matches.
+            await self.collection().update_many(
+                {"_id": {"$in": [doc["_id"] for doc in docs]}, **unused},
+                {"$set": {"status": "no_show", "resolved_at": now, "updated_at": now}})
         return [{"id": str(doc["_id"]), "parking_id": str(doc["parking_id"]), "user_id": str(doc["user_id"])}
                 for doc in docs]

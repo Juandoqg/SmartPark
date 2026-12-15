@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -19,6 +20,7 @@ from app.controllers.report_controller import router as report_router
 from app.controllers.payment_controller import router as payment_router
 from app.controllers.alert_controller import router as alert_router
 from app.controllers.event_controller import router as event_router
+from app.services.reservationservice.reservation_sweeper import start_reservation_sweeper
 
 
 @asynccontextmanager
@@ -29,12 +31,18 @@ async def lifespan(app: FastAPI):
     await backend.connect()
     app.state.backend = backend
     app.state.redis_cache = None
+    sweeper = None
     try:
         if settings.REDIS_ENABLED:
             app.state.redis_cache = await RedisCache.connect()
+        sweeper = start_reservation_sweeper(app)
         yield
     finally:
         try:
+            if sweeper is not None:
+                sweeper.cancel()
+                with suppress(asyncio.CancelledError):
+                    await sweeper
             if app.state.redis_cache is not None:
                 await app.state.redis_cache.close()
         finally:

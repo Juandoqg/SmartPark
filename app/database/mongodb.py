@@ -22,6 +22,8 @@ class MongoDB:
             if name not in existing:
                 await cls.database.create_collection(name)
         await cls.migrate_parking_zones()
+        # Idempotent: reservations expired before the no_show outcome existed.
+        await cls.database["reservations"].update_many({"status": "expired"}, {"$set": {"status": "no_show"}})
         await cls.database["users"].update_many(
             {"role": {"$exists": False}}, {"$set": {"role": "user"}}
         )

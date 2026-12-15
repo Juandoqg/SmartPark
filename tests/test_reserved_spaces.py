@@ -150,7 +150,7 @@ def reservation_service(affected=()):
     reservations = AsyncMock()
     reservations.find_by_idempotency_key.return_value = None
     reservations.has_overlap.return_value = False
-    reservations.expire_overdue.return_value = []
+    reservations.resolve_no_shows.return_value = []
     reservations.create.side_effect = lambda data: {"id": "r1", **data}
     reservations.confirm.return_value = {"id": "r1", "parking_id": "p1", "status": "confirmed"}
     reservations.cancel.return_value = {"id": "r1", "parking_id": "p1", "status": "cancelled"}
@@ -177,25 +177,25 @@ async def test_reservation_create_syncs_parking_after_creating_the_reservation()
 
 
 @pytest.mark.asyncio
-async def test_reservation_confirm_cancel_and_expiry_sync_affected_parkings():
+async def test_reservation_confirm_cancel_and_no_show_sync_affected_parkings():
     service, spaces, reservations = reservation_service()
-    reservations.expire_overdue.return_value = [{"id": "r9", "parking_id": "p7", "user_id": "u9"}]
+    reservations.resolve_no_shows.return_value = [{"id": "r9", "parking_id": "p7", "user_id": "u9"}]
 
     await service.confirm("r1", USER)
     assert spaces.sync_reserved.await_args.args[0] == "p1"
 
-    await service.cancel("r1", USER)
+    await service.cancel("r1", USER, "Cambio de planes")
     assert spaces.sync_reserved.await_args.args[0] == "p1"
 
-    await service.expire_overdue()
+    await service.resolve_no_shows()
     assert spaces.sync_reserved.await_args.args[0] == "p7"
 
 
 @pytest.mark.asyncio
-async def test_reservation_expiry_without_expired_rows_does_not_sync():
+async def test_reservation_no_show_without_resolved_rows_does_not_sync():
     service, spaces, reservations = reservation_service()
-    reservations.expire_overdue.return_value = []
+    reservations.resolve_no_shows.return_value = []
 
-    await service.expire_overdue()
+    await service.resolve_no_shows()
 
     spaces.sync_reserved.assert_not_awaited()

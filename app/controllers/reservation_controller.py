@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from app.auth import get_current_user
 from app.dependencies import get_reservation_service
-from app.schemas.reservation_schema import ReservationCreate, ReservationResponse
+from app.schemas.reservation_schema import ReservationCancel, ReservationCreate, ReservationResponse
 from app.services.reservationservice.reservation_service import ReservationService
 from app.services.reservationservice.reservation_errors import ReservationError
 
@@ -22,9 +22,9 @@ async def list_reservations(service: ReservationService = Depends(get_reservatio
 
 
 @router.post("/{reservation_id}/cancel", response_model=ReservationResponse)
-async def cancel_reservation(reservation_id: str, service: ReservationService = Depends(get_reservation_service), user=Depends(get_current_user)):
+async def cancel_reservation(reservation_id: str, data: ReservationCancel, service: ReservationService = Depends(get_reservation_service), user=Depends(get_current_user)):
     try:
-        return await service.cancel(reservation_id, user)
+        return await service.cancel(reservation_id, user, data.reason)
     except ReservationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 

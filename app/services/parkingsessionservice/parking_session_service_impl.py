@@ -4,8 +4,6 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from math import ceil
 
-from pymongo.errors import DuplicateKeyError
-
 from app.config.settings import settings
 from app.database.redis_cache import ALERT_RESERVATIONS_ZSET, ALERT_SESSIONS_ZSET
 from app.repositories.ports import RepositoryConflictError
@@ -82,7 +80,7 @@ class ParkingSessionServiceImpl(ParkingSessionService):
                     "payment_status": "pending", "idempotency_key": data.idempotency_key,
                     "request_fingerprint": fingerprint, "created_at": entry_at, "updated_at": entry_at,
                 })
-            except (RepositoryConflictError, DuplicateKeyError) as exc:
+            except RepositoryConflictError as exc:
                 # A concurrent retry using the same key should return the original session.
                 existing = await self.session_repository.find_by_idempotency_key(user["id"], data.idempotency_key)
                 if existing and existing.get("request_fingerprint") == fingerprint:
@@ -94,7 +92,7 @@ class ParkingSessionServiceImpl(ParkingSessionService):
             await record_event(self.event_repository, "session.entry", data.parking_id, result["id"], user["id"],
                                {"space_id": data.space_id, "vehicle_id": data.vehicle_id})
             if reservation is not None:
-                await self.reservation_repository.mark_completed(reservation["id"])
+                await self.reservation_repository.mark_completed(reservation["id"], result["id"])
                 if self.cache:
                     await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation["id"])
                 await record_event(self.event_repository, "reservation.completed", data.parking_id,

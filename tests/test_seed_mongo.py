@@ -84,7 +84,7 @@ def test_unique_keys_have_no_duplicates():
 
 def test_statuses_and_roles_cover_the_domain():
     data = dataset()
-    assert {r["status"] for r in data["reservations"]} == {"pending", "confirmed", "cancelled", "expired", "completed"}
+    assert {r["status"] for r in data["reservations"]} == {"pending", "confirmed", "cancelled", "no_show", "completed"}
     assert {s["status"] for s in data["parking_sessions"]} == {"active", "completed"}
     assert {s["status"] for s in data["parking_spaces"]} == {"available", "occupied", "reserved", "out_of_service"}
     assert {u["role"] for u in data["users"]} == {"admin", "manager", "user"}
@@ -184,3 +184,13 @@ def test_redis_alert_members_use_the_app_scores():
         str(r["_id"]): (r["starts_at"] + timedelta(minutes=GRACE)).timestamp() for r in pending
     }
     assert members[ALERT_SESSIONS_ZSET] == {str(s["_id"]): s["entry_at"].timestamp() for s in active}
+
+
+def test_seed_uses_no_show_and_stores_cancellation_and_resolution_fields():
+    data = dataset()
+    cancelled = [r for r in data["reservations"] if r["status"] == "cancelled"]
+    assert cancelled and all(r["cancelled_by"] and r["cancelled_at"] and r["cancellation_reason"] for r in cancelled)
+    no_shows = [r for r in data["reservations"] if r["status"] == "no_show"]
+    assert no_shows and all(r["resolved_at"] for r in no_shows)
+    completed = [r for r in data["reservations"] if r["status"] == "completed"]
+    assert completed and all(r["session_id"] and r["resolved_at"] for r in completed)

@@ -42,6 +42,14 @@ def entry(reservation_id=None):
     return SimpleNamespace(model_dump=lambda: dict(values), **values)
 
 
+def test_session_service_does_not_import_pymongo():
+    import inspect
+
+    from app.services.parkingsessionservice import parking_session_service_impl
+
+    assert "pymongo" not in inspect.getsource(parking_session_service_impl)
+
+
 @pytest.mark.asyncio
 async def test_owner_with_reservation_enters_reserved_space_and_completes_reservation():
     cache = AsyncMock()
@@ -55,7 +63,7 @@ async def test_owner_with_reservation_enters_reserved_space_and_completes_reserv
     sessions.create_active.assert_awaited_once()
     reservations.find_entry_reservation.assert_awaited_once()
     assert reservations.find_entry_reservation.await_args.kwargs["user_id"] == "u1"
-    reservations.mark_completed.assert_awaited_once_with("r1")
+    reservations.mark_completed.assert_awaited_once_with("r1", "ses1")
     cache.untrack.assert_any_await(ALERT_RESERVATIONS_ZSET, "r1")
     recorded = events.record.await_args.args[0]
     assert recorded["type"] == "reservation.completed"

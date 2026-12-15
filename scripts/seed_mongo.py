@@ -123,6 +123,9 @@ def billing_for(entry_at, exit_at, hourly_rate, increment_minutes):
     return duration, total
 
 
+CANCELLATION_REASONS = ("Cambio de planes", "El vehículo ya no estará disponible", "Reserva hecha por error")
+
+
 def reservation_estimate(starts_at, ends_at, reservation_rate, hourly_rate, increment_minutes):
     """Same rule as ReservationServiceImpl.create (estimated_total)."""
     increments = math.ceil((ends_at - starts_at).total_seconds() / 60 / increment_minutes)
@@ -271,7 +274,7 @@ def build_dataset(now, hashes):
         reservations.append(reservation)
         event("reservation.created", space["parking_id"], reservation["_id"], owner["_id"], created_at,
               {"space_id": str(space["_id"]), "starts_at": starts_at.isoformat()})
-        if status in ("confirmed", "cancelled", "expired"):
+        if status in ("confirmed", "cancelled", "no_show"):
             event(f"reservation.{status}", space["parking_id"], reservation["_id"], owner["_id"], updated_at, {})
         return reservation
 
@@ -290,8 +293,8 @@ def build_dataset(now, hashes):
                 session, tariff = open_session(space, vehicle, entry_at, operator_for(owner))
                 close_session(session, tariff, entry_at + timedelta(minutes=duration))
 
-    # 2. History reservations: completed (with their session), cancelled and expired.
-    plan = [("completed", 10), ("cancelled", 4), ("expired", 4)]
+    # 2. History reservations: completed (with their session), cancelled and no_show.
+    plan = [("completed", 10), ("cancelled", 4), ("no_show", 4)]
     index = 0
     for status, count in plan:
         for _ in range(count):
@@ -318,9 +321,16 @@ def build_dataset(now, hashes):
                 created_at = starts_at - timedelta(days=1)
                 updated_at = starts_at + timedelta(minutes=settings.RESERVATION_CONFIRM_GRACE_MINUTES)
             reservation = add_reservation(owner, vehicle, space, starts_at, ends_at, status, created_at, updated_at)
+            if status == "cancelled":
+                reservation.update(cancelled_by=manager["_id"] if counter["reservation"] % 2 == 0 else owner["_id"],
+                                   cancelled_at=updated_at,
+                                   cancellation_reason=CANCELLATION_REASONS[counter["reservation"] % len(CANCELLATION_REASONS)])
+            if status == "no_show":
+                reservation["resolved_at"] = updated_at
             if status == "completed":
                 session, tariff = open_session(space, vehicle, starts_at + timedelta(minutes=5), owner)
                 close_session(session, tariff, ends_at)
+                reservation.update(session_id=session["_id"], resolved_at=session["entry_at"])
                 event("reservation.completed", space["parking_id"], reservation["_id"], owner["_id"], session["entry_at"],
                       {"session_id": str(session["_id"]), "space_id": str(space["_id"])})
 

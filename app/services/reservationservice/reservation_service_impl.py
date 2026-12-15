@@ -12,6 +12,9 @@ from app.services.reservationservice.reservation_service import ReservationServi
 from app.services.reservationservice.reservation_errors import ReservationError
 
 
+MANAGER_ROLES = {"manager", "admin"}
+
+
 class ReservationServiceImpl(ReservationService):
     def __init__(self, space_repository, vehicle_repository, tariff_repository, reservation_repository, cache=None,
                  event_repository=None):
@@ -23,7 +26,7 @@ class ReservationServiceImpl(ReservationService):
         self.event_repository = event_repository  # None -> no events recorded
 
     async def create(self, data, user):
-        await self.expire_overdue()
+        await self.resolve_no_shows()
         values = data.model_dump()
         fingerprint = hashlib.sha256(json.dumps({k: str(v) for k, v in values.items() if k != "idempotency_key"}, sort_keys=True).encode()).hexdigest()
         existing = await self.reservation_repository.find_by_idempotency_key(user["id"], data.idempotency_key)
@@ -80,12 +83,15 @@ class ReservationServiceImpl(ReservationService):
                 await self.cache.release_space_lock(data.space_id, data.idempotency_key)
 
     async def list_mine(self, user):
-        await self.expire_overdue()
+        await self.resolve_no_shows()
         return await self.reservation_repository.find_by_user(user["id"])
 
-    async def cancel(self, reservation_id, user):
+    async def cancel(self, reservation_id, user, reason):
+        # Non-managers only match their own reservations; a miss is 404 for them, like confirm.
+        owner_id = None if user.get("role") in MANAGER_ROLES else user["id"]
         try:
-            result = await self.reservation_repository.cancel(reservation_id, user["id"])
+            result = await self.reservation_repository.cancel(reservation_id, cancelled_by=user["id"], reason=reason,
+                                                              owner_id=owner_id)
         except (ValueError, TypeError):
             result = None
         if result is None:
@@ -93,13 +99,13 @@ class ReservationServiceImpl(ReservationService):
         if self.cache:
             await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation_id)
         await record_event(self.event_repository, "reservation.cancelled", result.get("parking_id"), reservation_id,
-                           user["id"])
+                           user["id"], {"reason": reason})
         await sync_reserved_spaces(self.space_repository, self.cache, result.get("parking_id"))
         return result
 
     async def confirm(self, reservation_id, user):
-        # Expiring first makes a pending reservation past its deadline unconfirmable (404).
-        await self.expire_overdue()
+        # Resolving first makes a pending reservation past its deadline unconfirmable (404).
+        await self.resolve_no_shows()
         try:
             result = await self.reservation_repository.confirm(reservation_id, user["id"])
         except (ValueError, TypeError):
@@ -113,13 +119,14 @@ class ReservationServiceImpl(ReservationService):
         await sync_reserved_spaces(self.space_repository, self.cache, result.get("parking_id"))
         return result
 
-    async def expire_overdue(self):
-        starts_before = datetime.now(timezone.utc) - timedelta(minutes=settings.RESERVATION_CONFIRM_GRACE_MINUTES)
-        expired = await self.reservation_repository.expire_overdue(starts_before)
-        for reservation in expired:
+    async def resolve_no_shows(self):
+        now = datetime.now(timezone.utc)
+        resolved = await self.reservation_repository.resolve_no_shows(now, settings.RESERVATION_CONFIRM_GRACE_MINUTES)
+        for reservation in resolved:
             if self.cache:
                 await self.cache.untrack(ALERT_RESERVATIONS_ZSET, reservation["id"])
-            await record_event(self.event_repository, "reservation.expired", reservation["parking_id"],
-                               reservation["id"], reservation["user_id"], {"starts_before": starts_before})
-        for parking_id in {reservation["parking_id"] for reservation in expired}:
+            await record_event(self.event_repository, "reservation.no_show", reservation["parking_id"],
+                               reservation["id"], reservation["user_id"])
+        for parking_id in {reservation["parking_id"] for reservation in resolved}:
             await sync_reserved_spaces(self.space_repository, self.cache, parking_id)
+        return resolved
